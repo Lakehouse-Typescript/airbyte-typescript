@@ -1,0 +1,399 @@
+{
+  "name": "airbyte-typescript",
+  "version": "0.1.0",
+  "description": "TypeScript Airbyte protocol runtime, connector development kit, sync engine, and local control plane",
+  "license": "Apache-2.0",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "engines": {
+    "node": ">=22.15.0"
+  },
+  "bin": {
+    "airbyte": "./dist/cli.js",
+    "airbyte-ts": "./dist/cli.js"
+  },
+  "files": [
+    "dist/",
+    "src/**/*.ts",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "spec/airbyte_protocol_v0.yaml",
+    "spec/AIRBYTE_PROTOCOL_LICENSE"
+  ],
+  "exports": {
+    "./errors": {
+      "types": "./dist/error-catalog.d.ts",
+      "default": "./dist/error-catalog.js"
+    },
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./protocol": {
+      "types": "./dist/protocol/index.d.ts",
+      "default": "./dist/protocol/index.js"
+    },
+    "./runtime": {
+      "types": "./dist/runtime/index.d.ts",
+      "default": "./dist/runtime/index.js"
+    },
+    "./engine": {
+      "types": "./dist/engine/index.d.ts",
+      "default": "./dist/engine/index.js"
+    },
+    "./connectors/jsonl-file": {
+      "types": "./dist/connectors/jsonl-file.d.ts",
+      "default": "./dist/connectors/jsonl-file.js"
+    },
+    "./connectors/csv-file": {
+      "types": "./dist/connectors/csv-file.d.ts",
+      "default": "./dist/connectors/csv-file.js"
+    },
+    "./connectors/clickhouse": {
+      "types": "./dist/connectors/clickhouse.d.ts",
+      "default": "./dist/connectors/clickhouse.js"
+    },
+    "./connectors/databricks": {
+      "types": "./dist/connectors/databricks-destination.d.ts",
+      "default": "./dist/connectors/databricks-destination.js"
+    },
+    "./connectors/duckdb": {
+      "types": "./dist/connectors/duckdb.d.ts",
+      "default": "./dist/connectors/duckdb.js"
+    },
+    "./connectors/file-based": {
+      "types": "./dist/connectors/file-based.d.ts",
+      "default": "./dist/connectors/file-based.js"
+    },
+    "./connectors/s3-file": {
+      "types": "./dist/connectors/s3-file.d.ts",
+      "default": "./dist/connectors/s3-file.js"
+    },
+    "./connectors/s3": {
+      "types": "./dist/connectors/s3.d.ts",
+      "default": "./dist/connectors/s3.js"
+    },
+    "./connectors/s3-data-lake": {
+      "types": "./dist/connectors/s3-data-lake-destination.d.ts",
+      "default": "./dist/connectors/s3-data-lake-destination.js"
+    },
+    "./connectors/s3-source": {
+      "types": "./dist/connectors/s3-source.d.ts",
+      "default": "./dist/connectors/s3-source.js"
+    },
+    "./connectors/gcs-file": {
+      "types": "./dist/connectors/gcs-file.d.ts",
+      "default": "./dist/connectors/gcs-file.js"
+    },
+    "./connectors/azure-blob-file": {
+      "types": "./dist/connectors/azure-blob-file.d.ts",
+      "default": "./dist/connectors/azure-blob-file.js"
+    },
+    "./connectors/sftp-file": {
+      "types": "./dist/connectors/sftp-file.d.ts",
+      "default": "./dist/connectors/sftp-file.js"
+    },
+    "./connectors/sftp": {
+      "types": "./dist/connectors/sftp-destination.d.ts",
+      "default": "./dist/connectors/sftp-destination.js"
+    },
+    "./connectors/redshift": {
+      "types": "./dist/connectors/redshift-destination.d.ts",
+      "default": "./dist/connectors/redshift-destination.js"
+    },
+    "./connectors/redshift-source": {
+      "types": "./dist/connectors/redshift-source.d.ts",
+      "default": "./dist/connectors/redshift-source.js"
+    },
+    "./connectors/http": {
+      "types": "./dist/connectors/http.d.ts",
+      "default": "./dist/connectors/http.js"
+    },
+    "./connectors/declarative": {
+      "types": "./dist/connectors/declarative.d.ts",
+      "default": "./dist/connectors/declarative.js"
+    },
+    "./connectors/sqlite": {
+      "types": "./dist/connectors/sqlite.d.ts",
+      "default": "./dist/connectors/sqlite.js"
+    },
+    "./connectors/postgres": {
+      "types": "./dist/connectors/postgres.d.ts",
+      "default": "./dist/connectors/postgres.js"
+    },
+    "./connectors/mysql": {
+      "types": "./dist/connectors/mysql.d.ts",
+      "default": "./dist/connectors/mysql.js"
+    },
+    "./connectors/mssql": {
+      "types": "./dist/connectors/mssql.d.ts",
+      "default": "./dist/connectors/mssql.js"
+    },
+    "./connectors/oracle": {
+      "types": "./dist/connectors/oracle.d.ts",
+      "default": "./dist/connectors/oracle.js"
+    },
+    "./connectors/bigquery": {
+      "types": "./dist/connectors/bigquery.d.ts",
+      "default": "./dist/connectors/bigquery.js"
+    },
+    "./connectors/dynamodb": {
+      "types": "./dist/connectors/dynamodb.d.ts",
+      "default": "./dist/connectors/dynamodb.js"
+    },
+    "./connectors/dynamodb-destination": {
+      "types": "./dist/connectors/dynamodb-destination.d.ts",
+      "default": "./dist/connectors/dynamodb-destination.js"
+    },
+    "./connectors/mongodb": {
+      "types": "./dist/connectors/mongodb.d.ts",
+      "default": "./dist/connectors/mongodb.js"
+    },
+    "./connectors/elasticsearch": {
+      "types": "./dist/connectors/elasticsearch.d.ts",
+      "default": "./dist/connectors/elasticsearch.js"
+    },
+    "./connectors/airbyte": {
+      "types": "./dist/connectors/airbyte.d.ts",
+      "default": "./dist/connectors/airbyte.js"
+    },
+    "./connectors/snowflake": {
+      "types": "./dist/connectors/snowflake.d.ts",
+      "default": "./dist/connectors/snowflake.js"
+    },
+    "./connectors/salesforce": {
+      "types": "./dist/connectors/salesforce.d.ts",
+      "default": "./dist/connectors/salesforce.js"
+    },
+    "./connectors/github": {
+      "types": "./dist/connectors/github.d.ts",
+      "default": "./dist/connectors/github.js"
+    },
+    "./connectors/shopify": {
+      "types": "./dist/connectors/shopify.d.ts",
+      "default": "./dist/connectors/shopify.js"
+    },
+    "./connectors/stripe": {
+      "types": "./dist/connectors/stripe.d.ts",
+      "default": "./dist/connectors/stripe.js"
+    },
+    "./connectors/hubspot": {
+      "types": "./dist/connectors/hubspot.d.ts",
+      "default": "./dist/connectors/hubspot.js"
+    },
+    "./connectors/zendesk": {
+      "types": "./dist/connectors/zendesk.d.ts",
+      "default": "./dist/connectors/zendesk.js"
+    },
+    "./connectors/google-sheets": {
+      "types": "./dist/connectors/google-sheets.d.ts",
+      "default": "./dist/connectors/google-sheets.js"
+    },
+    "./connectors/google-sheets-destination": {
+      "types": "./dist/connectors/google-sheets-destination.d.ts",
+      "default": "./dist/connectors/google-sheets-destination.js"
+    },
+    "./connectors/pubsub": {
+      "types": "./dist/connectors/google-pubsub-destination.d.ts",
+      "default": "./dist/connectors/google-pubsub-destination.js"
+    },
+    "./connectors/google-search-console": {
+      "types": "./dist/connectors/google-search-console.d.ts",
+      "default": "./dist/connectors/google-search-console.js"
+    },
+    "./connectors/google-analytics-data-api": {
+      "types": "./dist/connectors/google-analytics-data-api.d.ts",
+      "default": "./dist/connectors/google-analytics-data-api.js"
+    },
+    "./connectors/google-ads": {
+      "types": "./dist/connectors/google-ads.d.ts",
+      "default": "./dist/connectors/google-ads.js"
+    },
+    "./connectors/google-drive": {
+      "types": "./dist/connectors/google-drive.d.ts",
+      "default": "./dist/connectors/google-drive.js"
+    },
+    "./connectors/gmail": {
+      "types": "./dist/connectors/gmail.d.ts",
+      "default": "./dist/connectors/gmail.js"
+    },
+    "./connectors/google-calendar": {
+      "types": "./dist/connectors/google-calendar.d.ts",
+      "default": "./dist/connectors/google-calendar.js"
+    },
+    "./connectors/google-tasks": {
+      "types": "./dist/connectors/google-tasks.d.ts",
+      "default": "./dist/connectors/google-tasks.js"
+    },
+    "./connectors/intercom": {
+      "types": "./dist/connectors/intercom.d.ts",
+      "default": "./dist/connectors/intercom.js"
+    },
+    "./connectors/airtable": {
+      "types": "./dist/connectors/airtable.d.ts",
+      "default": "./dist/connectors/airtable.js"
+    },
+    "./connectors/asana": {
+      "types": "./dist/connectors/asana.d.ts",
+      "default": "./dist/connectors/asana.js"
+    },
+    "./connectors/slack": {
+      "types": "./dist/connectors/slack.d.ts",
+      "default": "./dist/connectors/slack.js"
+    },
+    "./connectors/notion": {
+      "types": "./dist/connectors/notion.d.ts",
+      "default": "./dist/connectors/notion.js"
+    },
+    "./connectors/jira": {
+      "types": "./dist/connectors/jira.d.ts",
+      "default": "./dist/connectors/jira.js"
+    },
+    "./connectors/linear": {
+      "types": "./dist/connectors/linear.d.ts",
+      "default": "./dist/connectors/linear.js"
+    },
+    "./connectors/amplitude": {
+      "types": "./dist/connectors/amplitude.d.ts",
+      "default": "./dist/connectors/amplitude.js"
+    },
+    "./connectors/mixpanel": {
+      "types": "./dist/connectors/mixpanel.d.ts",
+      "default": "./dist/connectors/mixpanel.js"
+    },
+    "./connectors/posthog": {
+      "types": "./dist/connectors/posthog.d.ts",
+      "default": "./dist/connectors/posthog.js"
+    },
+    "./connectors/facebook-marketing": {
+      "types": "./dist/connectors/facebook-marketing.d.ts",
+      "default": "./dist/connectors/facebook-marketing.js"
+    },
+    "./connectors/tiktok-marketing": {
+      "types": "./dist/connectors/tiktok-marketing.d.ts",
+      "default": "./dist/connectors/tiktok-marketing.js"
+    },
+    "./connectors/amazon-ads": {
+      "types": "./dist/connectors/amazon-ads.d.ts",
+      "default": "./dist/connectors/amazon-ads.js"
+    },
+    "./connectors/amazon-seller-partner": {
+      "types": "./dist/connectors/amazon-seller-partner.d.ts",
+      "default": "./dist/connectors/amazon-seller-partner.js"
+    },
+    "./connectors/sentry": {
+      "types": "./dist/connectors/sentry.d.ts",
+      "default": "./dist/connectors/sentry.js"
+    },
+    "./connectors/gitlab": {
+      "types": "./dist/connectors/gitlab.d.ts",
+      "default": "./dist/connectors/gitlab.js"
+    },
+    "./connectors/gcs": {
+      "types": "./dist/connectors/gcs-destination.d.ts",
+      "default": "./dist/connectors/gcs-destination.js"
+    },
+    "./connectors/azure-blob": {
+      "types": "./dist/connectors/azure-blob-destination.d.ts",
+      "default": "./dist/connectors/azure-blob-destination.js"
+    },
+    "./connectors/kafka": {
+      "types": "./dist/connectors/kafka.d.ts",
+      "default": "./dist/connectors/kafka.js"
+    },
+    "./connectors/registry": {
+      "types": "./dist/connectors/registry.d.ts",
+      "default": "./dist/connectors/registry.js"
+    },
+    "./control-plane": {
+      "types": "./dist/control-plane/index.d.ts",
+      "default": "./dist/control-plane/index.js"
+    }
+  },
+  "scripts": {
+    "lint": "npm run lint:errors",
+    "lint:errors": "node scripts/check-error-contracts.mjs",
+    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.json && node scripts/copy-ui-assets.mjs && node scripts/mark-bin-executable.mjs",
+    "prepack": "npm run build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "test:coverage": "npm run build && c8 node --test --test-concurrency=6 test/*.test.mjs",
+    "coverage:check": "c8 check-coverage --lines=99 --statements=99 --functions=99 --branches=99",
+    "coverage:gaps": "node scripts/coverage-gaps.mjs",
+    "test:local-databases": "python3 scripts/test-local-databases.py"
+  },
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1189.0",
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/client-sts": "^3.1189.0",
+    "@aws-sdk/credential-provider-node": "^3.972.102",
+    "@aws-sdk/lib-storage": "^3.1189.0",
+    "@azure/storage-blob": "^12.34.0",
+    "@clickhouse/client": "^1.26.0",
+    "@confluentinc/kafka-javascript": "^1.11.1",
+    "@databricks/sql": "^2.4.0",
+    "@duckdb/node-api": "^2.0.1-r.1",
+    "@google-cloud/bigquery": "^9.7.1",
+    "@google-cloud/pubsub": "^6.5.0",
+    "@google-cloud/storage": "^9.0.0",
+    "@vlasky/zongji": "^0.9.0",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "any-ascii": "^0.3.3",
+    "apache-arrow": "^21.2.0",
+    "avsc": "^5.7.9",
+    "aws-msk-iam-sasl-signer-js": "^1.0.3",
+    "better-sqlite3": "^13.2.0",
+    "bson": "^7.3.4",
+    "compress-utils": "^0.12.4",
+    "cron-parser": "^5.10.7",
+    "fast-xml-parser": "^5.12.1",
+    "fflate": "^0.8.4",
+    "google-auth-library": "^11.4.0",
+    "hyparquet": "^1.35.1",
+    "hyparquet-compressors": "^1.1.5",
+    "hyparquet-writer": "^0.18.9",
+    "hysnappy": "^1.1.1",
+    "iceberg-typescript": ">=0.8.0",
+    "lzo1x": "^1.0.1",
+    "mongodb": "^7.10.0",
+    "mssql": "^12.8.4",
+    "mysql2": "^3.26.6",
+    "node-xlsx": "^0.25.0",
+    "oracledb": "^26.1.0",
+    "pg": "^8.23.1",
+    "pg-cursor": "^2.22.1",
+    "pg-logical-replication": "^2.6.0",
+    "postgres-array": "^2.0.0",
+    "snowflake-sdk": "^3.5.0",
+    "ssh2": "^1.17.0",
+    "stream-json": "^3.9.0",
+    "undici": "^7.30.5",
+    "yaml": "^2.9.1",
+    "yauzl": "^3.4.0"
+  },
+  "devDependencies": {
+    "@babel/parser": ">=7.29.21",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/mssql": "^12.3.2",
+    "@types/node": "^24.10.1",
+    "@types/oracledb": "^26.0.1",
+    "@types/pg": "^8.23.1",
+    "@types/pg-cursor": "^2.7.2",
+    "@types/ssh2": "^1.15.6",
+    "@types/yauzl": "^3.4.0",
+    "c8": "12.0.0",
+    "jsdom": "29.1.1",
+    "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "@mapbox/node-pre-gyp": {
+      "tar": "^7.5.16"
+    },
+    "basic-ftp": "^6.2.6",
+    "tar": "^8.1.8"
+  }
+}

@@ -1,0 +1,219 @@
+version: 0.29.0
+definitions:
+  schema_loader:
+    file_path: ./source_posthog/schemas/{{ parameters['name'] }}.json
+  selector:
+    type: RecordSelector
+    extractor:
+      type: DpathExtractor
+      field_path:
+        - results
+  requester:
+    type: HttpRequester
+    url_base: "{{ config['base_url'] or 'https://app.posthog.com'}}/api/"
+    http_method: GET
+    authenticator:
+      type: BearerAuthenticator
+      api_token: "{{ config['api_key'] }}"
+  retriever:
+    type: SimpleRetriever
+    record_selector:
+      $ref: "#/definitions/selector"
+    paginator:
+      type: DefaultPaginator
+      page_size_option:
+        inject_into: request_parameter
+        field_name: limit
+      pagination_strategy:
+        type: OffsetIncrement
+        page_size: 100
+      page_token_option:
+        type: RequestOption
+        field_name: offset
+        inject_into: request_parameter
+  base_stream:
+    primary_key: id
+    schema_loader:
+      $ref: "#/definitions/schema_loader"
+    retriever:
+      $ref: "#/definitions/retriever"
+      requester:
+        $ref: "#/definitions/requester"
+  projects_stream:
+    $ref: "#/definitions/base_stream"
+    $parameters:
+      name: projects
+      path: projects
+  base_slicing_stream:
+    $ref: "#/definitions/base_stream"
+    retriever:
+      $ref: "#/definitions/retriever"
+      requester:
+        $ref: "#/definitions/requester"
+        path: projects/{{ stream_slice.id }}/{{ parameters['name'] }}
+      partition_router:
+        type: SubstreamPartitionRouter
+        parent_stream_configs:
+          - stream:
+              $ref: "#/definitions/projects_stream"
+            parent_key: id
+            partition_field: id
+  cohorts_stream:
+    $ref: "#/definitions/base_slicing_stream"
+    $parameters:
+      name: cohorts
+      path: cohorts
+  feature_flags_stream:
+    $ref: "#/definitions/base_slicing_stream"
+    $parameters:
+      name: feature_flags
+      path: feature_flags
+  persons_stream:
+    $ref: "#/definitions/base_slicing_stream"
+    $parameters:
+      name: persons
+      path: persons
+  annotations_stream:
+    $ref: "#/definitions/base_slicing_stream"
+    $parameters:
+      name: annotations
+      path: annotations
+  insights_stream:
+    $ref: "#/definitions/base_slicing_stream"
+    $parameters:
+      name: insights
+      path: insights
+  events_stream:
+    type: DeclarativeStream
+    name: events
+    $parameters:
+      name: events
+      path: events
+    primary_key: id
+    incremental_sync:
+      type: DatetimeBasedCursor
+      start_datetime:
+        datetime: "{{ config['start_date'] }}"
+        datetime_format: "%Y-%m-%dT%H:%M:%S%z"
+      end_datetime:
+        datetime: "{{ now_utc().strftime('%Y-%m-%dT%H:%M:%S%z') }}"
+        datetime_format: "%Y-%m-%dT%H:%M:%S%z"
+      datetime_format: "%Y-%m-%dT%H:%M:%S.%f%z"
+      cursor_datetime_formats:
+        - "%Y-%m-%dT%H:%M:%S.%f%z"
+        - "%Y-%m-%dT%H:%M:%S+00:00"
+      cursor_granularity: PT0.000001S
+      step: P{{ config.get('events_time_step', 30) }}D
+      cursor_field: timestamp
+      start_time_option:
+        type: RequestOption
+        field_name: after
+        inject_into: request_parameter
+      end_time_option:
+        type: RequestOption
+        field_name: before
+        inject_into: request_parameter
+    schema_loader:
+      $ref: "#/definitions/schema_loader"
+    retriever:
+      type: SimpleRetriever
+      record_selector:
+        $ref: "#/definitions/selector"
+      requester:
+        $ref: "#/definitions/requester"
+        path: projects/{{ stream_slice.project_id }}/{{ parameters['name'] }}/
+      paginator:
+        type: DefaultPaginator
+        page_size_option:
+          type: RequestOption
+          inject_into: request_parameter
+          field_name: limit
+        pagination_strategy:
+          type: OffsetIncrement
+          page_size: 1000
+        page_token_option:
+          type: RequestOption
+          field_name: offset
+          inject_into: request_parameter
+      partition_router:
+        type: SubstreamPartitionRouter
+        parent_stream_configs:
+          - type: ParentStreamConfig
+            stream:
+              $ref: "#/definitions/projects_stream"
+            parent_key: id
+            partition_field: project_id
+    state_migrations:
+      - type: LegacyToPerPartitionStateMigration
+streams:
+  - $ref: "#/definitions/projects_stream"
+  - $ref: "#/definitions/cohorts_stream"
+  - $ref: "#/definitions/feature_flags_stream"
+  - $ref: "#/definitions/persons_stream"
+  - $ref: "#/definitions/events_stream"
+  - $ref: "#/definitions/annotations_stream"
+  - $ref: "#/definitions/insights_stream"
+check:
+  type: CheckStream
+  stream_names:
+    - projects
+type: DeclarativeSource
+spec:
+  documentation_url: https://docs.airbyte.com/integrations/sources/posthog
+  connection_specification:
+    $schema: http://json-schema.org/draft-07/schema#
+    title: PostHog Spec
+    type: object
+    required:
+      - api_key
+      - start_date
+    properties:
+      start_date:
+        title: Start Date
+        type: string
+        description: The date from which you'd like to replicate the data. Any data
+          before this date will not be replicated.
+        pattern: ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$
+        examples:
+          - 2021-01-01T00:00:00Z
+        format: date-time
+      api_key:
+        type: string
+        airbyte_secret: true
+        title: API Key
+        description: API Key. See the <a
+          href="https://docs.airbyte.com/integrations/sources/posthog">docs</a>
+          for information on how to generate this key.
+      base_url:
+        type: string
+        default: https://app.posthog.com
+        title: Base URL
+        description: PostHog base URL. Use HTTPS by default; set allow_insecure_http for a trusted local HTTP service.
+        examples:
+          - https://posthog.example.com
+      allow_insecure_http:
+        type: boolean
+        default: false
+        title: Allow HTTP API requests
+        description: Allow API requests to use HTTP for a trusted private or local service.
+      events_time_step:
+        type: integer
+        order: 3
+        default: 30
+        minimum: 1
+        maximum: 91
+        title: Events stream slice step size (in days)
+        description: Set lower value in case of failing long running sync of events stream.
+        examples:
+          - 30
+          - 10
+          - 5
+  config_normalization_rules:
+    type: ConfigNormalizationRules
+    validations:
+      - type: DpathValidator
+        field_path: ["base_url"]
+        validation_strategy:
+          type: ValidateRegex
+          pattern: "{{ '(?:https?://.+)?' if config.get('allow_insecure_http') else '(?:https://.+)?' }}"
+          error_message: base_url must use HTTPS unless allow_insecure_http is enabled.

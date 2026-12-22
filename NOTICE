@@ -1,0 +1,33 @@
+The Airbyte Protocol JSON Schema in spec/airbyte_protocol_v0.yaml is from
+airbytehq/airbyte-protocol, licensed under the MIT License. Its license is
+included at spec/AIRBYTE_PROTOCOL_LICENSE. The schema corresponds to Airbyte
+Protocol version 0.19.0.
+
+The GitLab source manifest in src/connectors/gitlab/manifest.yaml is adapted
+from airbytehq/airbyte's source-gitlab connector and licensed under the Apache
+License, Version 2.0.
+
+The Google Analytics Data API source manifest in
+src/connectors/google-analytics-data-api/manifest.yaml is adapted from
+airbytehq/airbyte's source-google-analytics-data-api connector and licensed
+under the Apache License, Version 2.0.
+
+The Linear source manifest in src/connectors/linear/manifest.yaml is adapted
+from airbytehq/airbyte's source-linear connector and licensed under the Apache
+License, Version 2.0.
+
+The Amplitude source manifest and TypeScript components in src/connectors/amplitude/
+are adapted from airbytehq/airbyte's source-amplitude connector and licensed under
+the Apache License, Version 2.0.
+
+The Mixpanel source manifest, schemas, and TypeScript components in
+src/connectors/mixpanel/ are adapted from airbytehq/airbyte's source-mixpanel
+connector and licensed under the Apache License, Version 2.0.
+
+The PostHog source manifest and schemas in src/connectors/posthog/ are adapted
+from airbytehq/airbyte's source-posthog connector and licensed under the Apache
+License, Version 2.0.
+
+The Facebook Marketing source schemas in src/connectors/facebook-marketing/ are
+adapted from airbytehq/airbyte's source-facebook-marketing connector and licensed
+under the Apache License, Version 2.0.

@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#101828">
+    <title>Airbyte TypeScript</title>
+    <link rel="icon" href="/ui/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/ui/styles.css">
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <a class="brand" href="/" aria-label="Airbyte home">
+          <span class="brand-mark" aria-hidden="true"><span></span><span></span><span></span></span>
+          <span>airbyte</span>
+          <span class="brand-edition">TS</span>
+        </a>
+        <div class="workspace-control">
+          <label for="workspace-select">Workspace</label>
+          <div class="workspace-select-row">
+            <select id="workspace-select" aria-label="Select workspace" disabled>
+              <option>Loading workspaces…</option>
+            </select>
+            <button class="button button-quiet button-small button-icon hidden" id="delete-workspace-button" type="button" data-action="delete-workspace" aria-label="Delete current workspace" title="Delete workspace">×</button>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span class="api-indicator" id="api-indicator"><span class="indicator-dot"></span> Connecting</span>
+          <button class="button button-quiet button-small hidden" id="logout-button" type="button">Sign out</button>
+        </div>
+      </header>
+
+      <div class="app-layout">
+        <aside class="sidebar" aria-label="Main navigation">
+          <div class="nav-group-label">Workspace</div>
+          <button class="nav-item active" type="button" data-page="overview">
+            <span class="nav-icon" aria-hidden="true">◫</span><span>Overview</span>
+          </button>
+          <button class="nav-item" type="button" data-page="sources">
+            <span class="nav-icon" aria-hidden="true">↗</span><span>Sources</span>
+          </button>
+          <button class="nav-item" type="button" data-page="destinations">
+            <span class="nav-icon" aria-hidden="true">↙</span><span>Destinations</span>
+          </button>
+          <button class="nav-item" type="button" data-page="connections">
+            <span class="nav-icon" aria-hidden="true">⇄</span><span>Connections</span>
+          </button>
+          <button class="nav-item" type="button" data-page="jobs">
+            <span class="nav-icon" aria-hidden="true">▤</span><span>Sync history</span>
+          </button>
+          <button class="nav-item" type="button" data-page="tags">
+            <span class="nav-icon" aria-hidden="true">◇</span><span>Tags</span>
+          </button>
+          <button class="nav-item" type="button" data-page="settings">
+            <span class="nav-icon" aria-hidden="true">⚙</span><span>Settings</span>
+          </button>
+
+          <div class="nav-group-label nav-group-spaced">Discover</div>
+          <button class="nav-item" type="button" data-page="catalog">
+            <span class="nav-icon" aria-hidden="true">⌕</span><span>Connector catalog</span>
+          </button>
+
+          <div class="sidebar-footer">
+            <span class="sidebar-footer-mark">A</span>
+            <span><strong>Airbyte TypeScript</strong><small>Local data workspace</small></span>
+          </div>
+        </aside>
+
+        <main id="main-content" class="main-content" tabindex="-1"></main>
+      </div>
+    </div>
+
+    <dialog id="modal" class="modal"></dialog>
+    <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="true"></div>
+    <script type="module" src="/ui/app.js"></script>
+  </body>
+</html>

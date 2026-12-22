@@ -1,0 +1,10 @@
+{
+  "all": true,
+  "src": ["dist"],
+  "include": ["dist/**/*.js"],
+  "exclude": ["dist/control-plane/types.js"],
+  "merge-async": true,
+  "reports-dir": "coverage",
+  "temp-directory": "coverage/tmp",
+  "reporter": ["text-summary", "json-summary", "json", "html"]
+}

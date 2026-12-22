@@ -1,0 +1,919 @@
+{
+  "airbyte_revision": "9616199de1b9dad1c9d6a595989b6f2c0ec3cac7",
+  "cdk_revision": "60ff8ed4af6ed715ed48adae1708a7e762776ec5",
+  "now_seconds": 1735689600,
+  "cases": [
+    {
+      "name": "NestedLegacyToPerPartitionStateMigration",
+      "parameters": {
+        "cursor_field": "updated_at",
+        "partition_fields": [
+          "project_id"
+        ]
+      },
+      "config": {},
+      "state": {
+        "acme/repo": {
+          "0012": {
+            "updated_at": "2024-01-01T00:00:00Z"
+          },
+          "45": {
+            "updated_at": "2024-02-01T00:00:00Z"
+          }
+        }
+      },
+      "should_migrate": true,
+      "result": {
+        "states": [
+          {
+            "partition": {
+              "project_id": 12,
+              "parent_slice": {
+                "repository": "acme/repo"
+              }
+            },
+            "cursor": {
+              "updated_at": "2024-01-01T00:00:00Z"
+            }
+          },
+          {
+            "partition": {
+              "project_id": 45,
+              "parent_slice": {
+                "repository": "acme/repo"
+              }
+            },
+            "cursor": {
+              "updated_at": "2024-02-01T00:00:00Z"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "NestedLegacyToPerPartitionStateMigration",
+      "parameters": {
+        "cursor_field": "updated_at",
+        "partition_fields": [
+          "project_id",
+          "column_id"
+        ]
+      },
+      "config": {},
+      "state": {
+        "acme/repo": {
+          "3": {
+            "9": {
+              "updated_at": "2024-01-01T00:00:00Z"
+            }
+          }
+        }
+      },
+      "should_migrate": true,
+      "result": {
+        "states": [
+          {
+            "partition": {
+              "column_id": 9,
+              "parent_slice": {
+                "project_id": 3,
+                "parent_slice": {
+                  "repository": "acme/repo"
+                }
+              }
+            },
+            "cursor": {
+              "updated_at": "2024-01-01T00:00:00Z"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "NestedLegacyToPerPartitionStateMigration",
+      "parameters": {
+        "cursor_field": "created_at",
+        "partition_fields": [
+          "branch"
+        ],
+        "integer_ids": false
+      },
+      "config": {},
+      "state": {
+        "acme/repo": {
+          "feature/123": {
+            "created_at": 5
+          }
+        }
+      },
+      "should_migrate": true,
+      "result": {
+        "states": [
+          {
+            "partition": {
+              "branch": "feature/123",
+              "parent_slice": {
+                "repository": "acme/repo"
+              }
+            },
+            "cursor": {
+              "created_at": 5
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "NestedLegacyToPerPartitionStateMigration",
+      "parameters": {
+        "cursor_field": "updated_at",
+        "partition_fields": [
+          "project_id"
+        ]
+      },
+      "config": {},
+      "state": {},
+      "should_migrate": false,
+      "result": null
+    },
+    {
+      "name": "NestedLegacyToPerPartitionStateMigration",
+      "parameters": {
+        "cursor_field": "updated_at",
+        "partition_fields": [
+          "project_id"
+        ]
+      },
+      "config": {},
+      "state": {
+        "states": []
+      },
+      "should_migrate": false,
+      "result": null
+    },
+    {
+      "name": "NestedLegacyToPerPartitionStateMigration",
+      "parameters": {
+        "cursor_field": "updated_at",
+        "partition_fields": [
+          "project_id"
+        ]
+      },
+      "config": {},
+      "state": {
+        "state": {
+          "updated_at": 2
+        }
+      },
+      "should_migrate": false,
+      "result": null
+    },
+    {
+      "name": "NestedLegacyToPerPartitionStateMigration",
+      "parameters": {
+        "cursor_field": "updated_at",
+        "partition_fields": [
+          "project_id"
+        ]
+      },
+      "config": {},
+      "state": {
+        "repo": {}
+      },
+      "should_migrate": false,
+      "result": null
+    },
+    {
+      "name": "NestedLegacyToPerPartitionStateMigration",
+      "parameters": {
+        "cursor_field": "updated_at",
+        "partition_fields": [
+          "project_id"
+        ]
+      },
+      "config": {},
+      "state": {
+        "repo": {
+          "1": {
+            "updated_at": 2,
+            "extra": 3
+          }
+        }
+      },
+      "should_migrate": false,
+      "result": null
+    },
+    {
+      "name": "WorkflowJobsLegacyStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {
+        "a/repo": {
+          "completed_at": "2024-02-01T00:00:00.123456Z"
+        },
+        "b/repo": {
+          "completed_at": "2024-02-01T01:00:00.123455+01:00"
+        }
+      },
+      "should_migrate": true,
+      "result": {
+        "use_global_cursor": true,
+        "state": {
+          "completed_at": "2024-02-01T01:00:00.123455+01:00"
+        },
+        "parent_state": {
+          "workflow_runs": {
+            "a/repo": {
+              "updated_at": "2024-02-01T00:00:00.123456Z"
+            },
+            "b/repo": {
+              "updated_at": "2024-02-01T01:00:00.123455+01:00"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "WorkflowJobsLegacyStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {
+        "a/repo": {
+          "completed_at": 1706745600
+        },
+        "b/repo": {
+          "completed_at": "1706745601"
+        }
+      },
+      "should_migrate": true,
+      "result": {
+        "use_global_cursor": true,
+        "state": {
+          "completed_at": 1706745600
+        },
+        "parent_state": {
+          "workflow_runs": {
+            "a/repo": {
+              "updated_at": 1706745600
+            },
+            "b/repo": {
+              "updated_at": "1706745601"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "WorkflowJobsLegacyStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {},
+      "should_migrate": false,
+      "result": null
+    },
+    {
+      "name": "WorkflowJobsLegacyStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {
+        "state": {
+          "completed_at": "2024-01-01"
+        }
+      },
+      "should_migrate": false,
+      "result": null
+    },
+    {
+      "name": "WorkflowJobsLegacyStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {
+        "a/repo": {
+          "completed_at": "2024-01-01",
+          "extra": 2
+        }
+      },
+      "should_migrate": false,
+      "result": null
+    },
+    {
+      "name": "PipelinesSourcePartitionStateMigration",
+      "parameters": {},
+      "config": {
+        "start_date": "2020-01-01"
+      },
+      "state": {
+        "states": [
+          {
+            "partition": {
+              "id": 1
+            },
+            "cursor": {
+              "updated_at": "2024-01-01"
+            },
+            "extra": true
+          },
+          {
+            "partition": {
+              "id": 2,
+              "pipeline_source": "parent_pipeline"
+            },
+            "cursor": {
+              "updated_at": "2024-02-01"
+            }
+          }
+        ],
+        "use_global_cursor": false
+      },
+      "should_migrate": true,
+      "result": {
+        "states": [
+          {
+            "partition": {
+              "id": 1,
+              "pipeline_source": "default"
+            },
+            "cursor": {
+              "updated_at": "2024-01-01"
+            },
+            "extra": true
+          },
+          {
+            "partition": {
+              "id": 1,
+              "pipeline_source": "parent_pipeline"
+            },
+            "cursor": {
+              "updated_at": "2020-01-01"
+            }
+          },
+          {
+            "partition": {
+              "id": 2,
+              "pipeline_source": "parent_pipeline"
+            },
+            "cursor": {
+              "updated_at": "2024-02-01"
+            }
+          }
+        ],
+        "use_global_cursor": false
+      }
+    },
+    {
+      "name": "PipelinesSourcePartitionStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {
+        "states": [
+          {
+            "partition": {
+              "id": 3
+            },
+            "cursor": {
+              "updated_at": "2024-01-01"
+            }
+          }
+        ]
+      },
+      "should_migrate": true,
+      "result": {
+        "states": [
+          {
+            "partition": {
+              "id": 3,
+              "pipeline_source": "default"
+            },
+            "cursor": {
+              "updated_at": "2024-01-01"
+            }
+          },
+          {
+            "partition": {
+              "id": 3,
+              "pipeline_source": "parent_pipeline"
+            },
+            "cursor": {
+              "updated_at": "2014-01-01T00:00:00Z"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "PipelinesSourcePartitionStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {},
+      "should_migrate": false,
+      "result": null
+    },
+    {
+      "name": "PipelinesSourcePartitionStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {
+        "use_global_cursor": true,
+        "state": {
+          "updated_at": "2024-01-01"
+        }
+      },
+      "should_migrate": false,
+      "result": null
+    },
+    {
+      "name": "PipelinesSourcePartitionStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {
+        "states": [
+          {
+            "partition": {
+              "pipeline_source": "default"
+            },
+            "cursor": {}
+          }
+        ]
+      },
+      "should_migrate": false,
+      "result": null
+    },
+    {
+      "name": "MigrateEmptyStringState",
+      "parameters": {
+        "cursor_field": "updatedAt",
+        "cursor_format": "%ms"
+      },
+      "config": {
+        "start_date": "2024-02-29T12:30:00.123456Z"
+      },
+      "state": {
+        "updatedAt": "",
+        "created": "",
+        "other": 1
+      },
+      "should_migrate": true,
+      "result": {
+        "updatedAt": "1709209800123"
+      }
+    },
+    {
+      "name": "MigrateEmptyStringState",
+      "parameters": {
+        "cursor_field": "updatedAt",
+        "cursor_format": "%Y-%m-%dT%H:%M:%S.%fZ"
+      },
+      "config": {
+        "start_date": "2024-02-29T12:30:00.123456+02:00"
+      },
+      "state": {
+        "updatedAt": "",
+        "created": "",
+        "other": 1
+      },
+      "should_migrate": true,
+      "result": {
+        "updatedAt": "2024-02-29T12:30:00.123456Z"
+      }
+    },
+    {
+      "name": "MigrateEmptyStringState",
+      "parameters": {
+        "cursor_field": "updatedAt",
+        "cursor_format": "%s"
+      },
+      "config": {
+        "start_date": 1709209800
+      },
+      "state": {
+        "updatedAt": "",
+        "created": "",
+        "other": 1
+      },
+      "should_migrate": true,
+      "result": {
+        "updatedAt": "1709209800"
+      }
+    },
+    {
+      "name": "MigrateEmptyStringState",
+      "parameters": {
+        "cursor_field": "created"
+      },
+      "config": {
+        "start_date": "2024-02-29"
+      },
+      "state": {
+        "updatedAt": "",
+        "created": "",
+        "other": 1
+      },
+      "should_migrate": true,
+      "result": {
+        "created": "2024-02-29"
+      }
+    },
+    {
+      "name": "MigrateEmptyStringState",
+      "parameters": {
+        "cursor_field": "created"
+      },
+      "config": {},
+      "state": {
+        "updatedAt": "",
+        "created": "",
+        "other": 1
+      },
+      "should_migrate": true,
+      "result": {
+        "created": "2006-06-01T00:00:00.000Z"
+      }
+    },
+    {
+      "name": "MigrateEmptyStringState",
+      "parameters": {
+        "cursor_field": "updatedAt"
+      },
+      "config": {},
+      "state": {
+        "updatedAt": 0
+      },
+      "should_migrate": false,
+      "result": null
+    },
+    {
+      "name": "SubstreamStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {},
+      "should_migrate": false,
+      "result": null
+    },
+    {
+      "name": "SubstreamStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {
+        "conversations": {
+          "updated_at": 5
+        },
+        "companies": {
+          "updated_at": 6
+        },
+        "updated_at": 9
+      },
+      "should_migrate": true,
+      "result": {
+        "conversations": {
+          "updated_at": 5
+        },
+        "companies": {
+          "updated_at": 6
+        },
+        "updated_at": 9,
+        "parent_state": {
+          "conversations": {
+            "updated_at": 5
+          },
+          "companies": {
+            "updated_at": 6
+          }
+        }
+      }
+    },
+    {
+      "name": "SubstreamStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {
+        "conversations": {},
+        "companies": null
+      },
+      "should_migrate": true,
+      "result": {
+        "conversations": {},
+        "companies": null,
+        "parent_state": {}
+      }
+    },
+    {
+      "name": "SubstreamStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {
+        "parent_state": {},
+        "conversations": {
+          "updated_at": 5
+        }
+      },
+      "should_migrate": false,
+      "result": null
+    },
+    {
+      "name": "ThreadsStateMigration",
+      "parameters": {},
+      "config": {
+        "start_date": "2024-01-01T00:00:00Z"
+      },
+      "state": {},
+      "should_migrate": false,
+      "result": null
+    },
+    {
+      "name": "ThreadsStateMigration",
+      "parameters": {},
+      "config": {
+        "start_date": "2024-01-01T00:00:00Z",
+        "lookback_window": 2
+      },
+      "state": {
+        "float_ts": 1707000000.9
+      },
+      "should_migrate": true,
+      "result": {
+        "float_ts": 1707000000.9,
+        "parent_state": {
+          "channel_messages": {
+            "float_ts": 1706827200.0
+          }
+        }
+      }
+    },
+    {
+      "name": "ThreadsStateMigration",
+      "parameters": {},
+      "config": {
+        "start_date": "2024-01-01T00:00:00Z",
+        "lookback_window": 1.5
+      },
+      "state": {
+        "states": [
+          {
+            "cursor": {
+              "float_ts": 1710000000.7
+            }
+          },
+          {
+            "cursor": {
+              "float_ts": "1720000000.4"
+            }
+          }
+        ]
+      },
+      "should_migrate": true,
+      "result": {
+        "states": [
+          {
+            "cursor": {
+              "float_ts": 1710000000.7
+            }
+          },
+          {
+            "cursor": {
+              "float_ts": "1720000000.4"
+            }
+          }
+        ],
+        "parent_state": {
+          "channel_messages": {
+            "float_ts": 1719870400.0
+          }
+        }
+      }
+    },
+    {
+      "name": "ThreadsStateMigration",
+      "parameters": {},
+      "config": {
+        "start_date": "2024-01-01T00:00:00Z"
+      },
+      "state": {
+        "float_ts": 1
+      },
+      "should_migrate": true,
+      "result": {
+        "float_ts": 1,
+        "parent_state": {
+          "channel_messages": {
+            "float_ts": 1704067200.0
+          }
+        }
+      }
+    },
+    {
+      "name": "ThreadsStateMigration",
+      "parameters": {},
+      "config": {
+        "start_date": "2024-01-01T00:00:00Z"
+      },
+      "state": {
+        "parent_state": {
+          "channel_messages": {
+            "float_ts": 3
+          }
+        }
+      },
+      "should_migrate": false,
+      "result": null
+    },
+    {
+      "name": "CustomerBalanceTransactionsEventsParentStateMigration",
+      "parameters": {},
+      "config": {
+        "start_date": "2024-01-01T00:00:00Z"
+      },
+      "state": {},
+      "should_migrate": true,
+      "result": {
+        "parent_state": {
+          "cbt_customer_events": {
+            "updated": 1735689600
+          }
+        }
+      }
+    },
+    {
+      "name": "CustomerBalanceTransactionsEventsParentStateMigration",
+      "parameters": {},
+      "config": {
+        "start_date": "2024-01-01T00:00:00Z"
+      },
+      "state": {
+        "parent_state": {
+          "customers": {
+            "updated": 1700000000
+          }
+        },
+        "created": 3
+      },
+      "should_migrate": true,
+      "result": {
+        "parent_state": {
+          "customers": {
+            "updated": 1700000000
+          },
+          "cbt_customer_events": {
+            "updated": 1735689600
+          }
+        },
+        "created": 3
+      }
+    },
+    {
+      "name": "CustomerBalanceTransactionsEventsParentStateMigration",
+      "parameters": {},
+      "config": {
+        "start_date": "2024-01-01T00:00:00Z"
+      },
+      "state": {
+        "parent_state": {
+          "customers": {
+            "updated": 1735600000
+          }
+        }
+      },
+      "should_migrate": true,
+      "result": {
+        "parent_state": {
+          "customers": {
+            "updated": 1735600000
+          },
+          "cbt_customer_events": {
+            "updated": 1735600000
+          }
+        }
+      }
+    },
+    {
+      "name": "CustomerBalanceTransactionsEventsParentStateMigration",
+      "parameters": {},
+      "config": {
+        "start_date": "2024-01-01T00:00:00Z"
+      },
+      "state": {
+        "parent_state": {
+          "customers": {
+            "updated": "1736000000"
+          }
+        }
+      },
+      "should_migrate": true,
+      "result": {
+        "parent_state": {
+          "customers": {
+            "updated": "1736000000"
+          },
+          "cbt_customer_events": {
+            "updated": 1736000000
+          }
+        }
+      }
+    },
+    {
+      "name": "CustomerBalanceTransactionsEventsParentStateMigration",
+      "parameters": {},
+      "config": {
+        "start_date": "2024-01-01T00:00:00Z"
+      },
+      "state": {
+        "parent_state": {
+          "customers": {
+            "updated": 1
+          }
+        }
+      },
+      "should_migrate": true,
+      "result": {
+        "parent_state": {
+          "customers": {
+            "updated": 1
+          },
+          "cbt_customer_events": {
+            "updated": 1735689600
+          }
+        }
+      }
+    },
+    {
+      "name": "CustomerBalanceTransactionsEventsParentStateMigration",
+      "parameters": {},
+      "config": {
+        "start_date": "2024-01-01T00:00:00Z"
+      },
+      "state": {
+        "parent_state": {
+          "cbt_customer_events": null
+        }
+      },
+      "should_migrate": false,
+      "result": null
+    },
+    {
+      "name": "TicketsStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {},
+      "should_migrate": false,
+      "result": null
+    },
+    {
+      "name": "TicketsStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {
+        "updated_at": 1700000000,
+        "other": 3
+      },
+      "should_migrate": true,
+      "result": {
+        "generated_timestamp": 1700000000
+      }
+    },
+    {
+      "name": "TicketsStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {
+        "updated_at": "1800000000"
+      },
+      "should_migrate": true,
+      "result": {
+        "generated_timestamp": 1772323200
+      }
+    },
+    {
+      "name": "TicketsStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {
+        "updated_at": "bad"
+      },
+      "should_migrate": true,
+      "result": {
+        "generated_timestamp": 1772323200
+      }
+    },
+    {
+      "name": "TicketsStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {
+        "updated_at": null
+      },
+      "should_migrate": true,
+      "result": {
+        "generated_timestamp": 1772323200
+      }
+    },
+    {
+      "name": "TicketsStateMigration",
+      "parameters": {},
+      "config": {},
+      "state": {
+        "generated_timestamp": 1800000000
+      },
+      "should_migrate": false,
+      "result": null
+    }
+  ]
+}
