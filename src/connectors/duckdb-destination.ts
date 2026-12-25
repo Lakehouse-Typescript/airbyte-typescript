@@ -4,7 +4,8 @@ import { projectAirbyteRecordData } from '../protocol/record-schema.js';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { DuckDBInstance } from '@duckdb/node-api';
+import type { DuckDBInstance } from '@duckdb/node-api';
+import { duckDbDriver } from './duckdb-driver.js';
 import { ConfigurationError } from '../core/errors.js';
 import { AIRBYTE_PROTOCOL_VERSION } from '../protocol/types.js';
 import type {
@@ -333,7 +334,7 @@ async function openDatabase(config: JsonObject, signal?: AbortSignal): Promise<{
   if (apiKey !== undefined) options.motherduck_token = apiKey;
   if (motherDuck) options.custom_user_agent = 'airbyte';
 
-  const instance = await DuckDBInstance.fromCache(path, options);
+  const instance = await duckDbDriver().DuckDBInstance.fromCache(path, options);
   try {
     return { instance, connection: await instance.connect() };
   } catch (error) {

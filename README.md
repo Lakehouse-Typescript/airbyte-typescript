@@ -1,5 +1,8 @@
 # Airbyte TypeScript
 
+Node.js 22.15.0+ · [`npm install airbyte-typescript`][lh-pkg] ·
+[Ecosystem][lh-hub]
+
 Airbyte TypeScript provides protocol models, a connector development kit, and a local runtime for data integrations. It supports Airbyte Protocol `0.19.0`, newline-delimited JSON transport, durable checkpoints, and the Airbyte OSS connector registry. Syncs accept connector protocol versions from `0.0.0` through `0.19.0`; connectors without a declared version use Airbyte's default `0.2.0`.
 
 [Quick start](#quick-start) · [Development](#development) · [License](LICENSE)
@@ -15,28 +18,7 @@ Create a newline-delimited JSON input file at `input.jsonl`:
 {"id":2,"name":"user02"}
 ```
 
-Build the package, then run a local sync:
-
-```sh
-npm install
-npm run build
-node dist/cli.js sync \
-  --source jsonl-file \
-  --source-config source.json \
-  --destination jsonl-file \
-  --destination-config destination.json \
-  --state .airbyte-state.json
-```
-
-Checkpoint files contain Airbyte state objects or `STATE` envelopes, one JSON value per line. A file can hold multiple stream states or successive states of the same type. Resuming uses the latest state for each stream or the latest GLOBAL or LEGACY snapshot. The runtime reports the file path and line for invalid messages and checks that saved states use one state type before starting the sync.
-
-Local syncs reserve the state file for the duration of a run using a neighboring `.airbyte-lock.sqlite` file. A second sync using the same state file reports that it is already in use. The operating system releases the lock when the process exits, and the lock file can remain in place for future runs. Use a filesystem with SQLite locking support.
-
-If releasing a state lock needs attention after a sync, the runtime emits a warning. Review the state store before starting the next sync. The completed sync result and its checkpoints remain available.
-
-CSV and JSONL destinations coordinate writers through a neighboring `.airbyte-output-lock.sqlite` file. Writers wait for the current writer to finish and can be cancelled while waiting. Use one output path or symlinks to that path for writers sharing a file. The lock file can remain in place for future runs.
-
-When appending, the destinations add a missing record separator after a complete final record. If the output contains an incomplete record, repair the file before resuming. CSV append reads the existing file to validate its record boundaries.
+Save these two files beside `input.jsonl`.
 
 `source.json`:
 
@@ -56,7 +38,29 @@ When appending, the destinations add a missing record separator after a complete
 }
 ```
 
-The command checks both connectors, discovers the source catalog, configures each stream for full refresh and overwrite, transfers records, and persists destination-confirmed checkpoints. The output file contains Airbyte record payloads as JSONL.
+From that directory, install the package and run the sync.
+
+```sh
+npm install airbyte-typescript
+npx airbyte sync \
+  --source jsonl-file \
+  --source-config source.json \
+  --destination jsonl-file \
+  --destination-config destination.json \
+  --state .airbyte-state.json
+```
+
+Checkpoint files contain Airbyte state objects or `STATE` envelopes, one JSON value per line. A file can hold multiple stream states or successive states of the same type. Resuming uses the latest state for each stream or the latest GLOBAL or LEGACY snapshot. The runtime reports the file path and line for invalid messages and checks that saved states use one state type before starting the sync.
+
+Local syncs reserve the state file for the duration of a run using a neighboring `.airbyte-lock.sqlite` file. A second sync using the same state file reports that it is already in use. The operating system releases the lock when the process exits, and the lock file can remain in place for future runs. Use a filesystem with SQLite locking support.
+
+If releasing a state lock needs attention after a sync, the runtime emits a warning. Review the state store before starting the next sync. The completed sync result and its checkpoints remain available.
+
+CSV and JSONL destinations coordinate writers through a neighboring `.airbyte-output-lock.sqlite` file. Writers wait for the current writer to finish and can be cancelled while waiting. Use one output path or symlinks to that path for writers sharing a file. The lock file can remain in place for future runs.
+
+When appending, the destinations add a missing record separator after a complete final record. If the output contains an incomplete record, repair the file before resuming. CSV append reads the existing file to validate its record boundaries.
+
+The command checks both connectors, discovers the source catalog, configures each stream for full refresh and overwrite, transfers records, and persists destination-confirmed checkpoints. Open `output.jsonl` to see two records with `user01` and `user02` in their `data` fields.
 
 The CLI validates options before opening configuration or destination files. Use each option once and provide the catalog with `--catalog` when selecting a configured sync mode.
 
@@ -67,7 +71,7 @@ other streams and their original lines. The destination publishes the file
 after the sync finishes, then acknowledges checkpoints. Use an explicit catalog
 with `destination_sync_mode: "append"` to append each refresh.
 
-The JSONL source supports full-refresh and incremental syncs. Incremental syncs use the source-owned line offset as their cursor, so later runs read records appended to the input file. Full refresh starts at the beginning of the file. Checkpoints are emitted at the configured interval and for empty inputs. JSONL and CSV checkpoints include a SHA-256 fingerprint of the input snapshot and its reader settings. Append to the existing file to continue a sync. Reset the stream when replacing the file or changing its CSV settings. Each run verifies the saved prefix and checks each input block against the snapshot before emitting records. Appended data is available on the next sync.
+The JSONL source supports full-refresh and incremental syncs. Incremental syncs use the source-owned line offset as their cursor, so later runs read records appended to the input file. Full refresh starts at the beginning of the file. Checkpoints are emitted at the configured interval and for empty inputs. JSONL and CSV checkpoints include SHA-256 fingerprints of the input bytes through the checkpoint and of the reader settings. Append to the existing file to continue a sync. For a replacement file or new CSV settings, use a fresh state file and destination. Each run verifies the saved prefix and checks each input block against the snapshot before emitting records. Appended data is available on the next sync.
 
 Protocol JSONL, state files, actor and CLI configuration files, file-based JSON and JSONL, the control-plane API, the default HTTP reader, and declarative JSON decoders check that numbers retain their decimal value when serialized. To preserve values beyond JavaScript's numeric precision, provide them as JSON strings.
 
@@ -264,7 +268,11 @@ CSV output uses declared column order, including fields from local schema refere
 
 Use separate local files for the source, destination, and CLI checkpoint. CSV and JSONL syncs check for matching paths, including symbolic and hard links. A waiting file operation can be cancelled while another operation holds the file.
 
-Incremental CSV and JSONL reads verify the saved file contents and format. Appending complete rows continues from the checkpoint. If a checkpoint is invalid or the input has changed, reset the stream to start a fresh sync.
+### Recovering an incremental file sync
+
+For a single stream in incremental append mode, the CSV and JSONL destinations stage records until the next checkpoint or successful end of input. A read error discards the unfinished batch. Complete or remove the malformed final record, then rerun with the same input, destination and state paths. The reader verifies the saved prefix and resumes at the first uncommitted record.
+
+Airbyte provides [at-least-once delivery](https://docs.airbyte.com/platform/using-airbyte/core-concepts/sync-modes/incremental-append). A crash after the output is durable but before state is saved can replay records. If the saved prefix changed or an older checkpoint includes a damaged tail, keep the original files for reconciliation. Rebuild with a fresh destination and a fresh state file, then verify the result before switching over.
 
 `csv-source.json`:
 
@@ -1330,6 +1338,8 @@ SQLite columns follow each stream's JSON schema. Strings, integers, numbers, and
 
 ## Read DuckDB tables and views
 
+Install the connector driver alongside `airbyte-typescript` with `npm install @duckdb/node-api`.
+
 DuckDB BLOB values are emitted as base64 strings. The stream schema marks BLOB columns with `contentEncoding: base64`.
 
 Use `schema.table` or `"schema"."table"` in `table_names` and `cursor_fields` when a table name occurs in multiple schemas. Quoted names also identify schemas and tables containing dots.
@@ -1349,6 +1359,8 @@ The built-in DuckDB source discovers tables and views across user schemas and ex
 Set `path` to a MotherDuck URI such as `md:analytics` to read a hosted database, and provide `motherduck_api_key` as a secret in the source configuration. Local database files are opened in read-only mode.
 
 ## Write records to DuckDB
+
+Install the connector driver alongside `airbyte-typescript` with `npm install @duckdb/node-api`.
 
 The built-in DuckDB destination writes Airbyte raw-record tables to a local database file or MotherDuck. Each stream uses an `_airbyte_raw_<stream>` table with `_airbyte_ab_id`, `_airbyte_emitted_at`, and `_airbyte_data` columns. The stored JSON follows the configured stream schema, including its additional-property settings. Stream namespaces map to DuckDB schemas; streams without a namespace use the configured default schema, `main`. Append and overwrite sync modes are supported. Mixed syncs publish staged records in one transaction and preserve existing append tables and their indexes. Write batches are committed before state checkpoints are forwarded.
 
@@ -1874,6 +1886,8 @@ airbyte sync --source salesforce --source-config salesforce-source.json \\
 ```
 
 ## Sync Kafka topics
+
+Install the connector driver alongside `airbyte-typescript` with `npm install @confluentinc/kafka-javascript`.
 
 The built-in Kafka source reads JSON values or Confluent-framed Avro values, with optional Schema Registry credentials and schema references. JSON messages are checked for UTF-8 and number precision before their offsets advance. Store high-precision JSON values as strings to retain them in records. Select partitions with `assign` or match topics with a regular expression using `subscribe`. Stream checkpoints preserve the next offset for each partition. With `enable_auto_commit` disabled, partitions without a checkpoint start according to `auto_offset_reset`, even when a group ID is configured. A latest start records the initial offsets even when the topic is idle. When enabled, Kafka also commits consumer-group offsets independently. The per-sync message limit includes tombstones. Broker connections support plaintext, SASL, OAuth bearer, Kerberos, and AWS MSK IAM authentication.
 
@@ -3518,3 +3532,6 @@ Run `npm test` with the desired variables set. The GCS integration checks
 conditional resumable uploads with fake-gcs-server 1.56.1.
 
 The Airbyte protocol JSON Schema version and source license are recorded in `spec/` and `NOTICE`.
+
+[lh-pkg]: https://www.npmjs.com/package/airbyte-typescript
+[lh-hub]: https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs

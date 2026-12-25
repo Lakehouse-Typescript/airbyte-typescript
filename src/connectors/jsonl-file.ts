@@ -1,3 +1,4 @@
+import { LocalAppendBatch } from '../core/local-append-batch.js';
 import { DeferredCheckpointQueue } from '../core/temporary-checkpoints.js';
 import { parseJsonWithNumberFidelity } from '../core/json.js';
 import { readUtf8Lines } from '../core/utf8-lines.js';
@@ -13,7 +14,7 @@ import { acquireLocalFileLock, localOutputLockPath } from '../core/local-file-lo
 import { canonicalLocalPath } from '../core/local-path.js';
 import { syncLocalDirectory } from '../core/local-file-sync.js';
 import { inspectLocalAppendTail } from '../core/local-append-tail.js';
-import { fileOffsetState, fileSnapshotJson, openFileSnapshot, readFileSnapshot, verifyFileSnapshot, type FileSnapshot } from './file-checkpoint.js';
+import { FileCheckpointPrefix, fileOffsetState, fileSnapshotJson, openFileSnapshot, readFileSnapshot, verifyFileSnapshot, type FileSnapshot } from './file-checkpoint.js';
 import type {
   AirbyteCatalog,
   AirbyteConnectionStatus,
@@ -128,12 +129,13 @@ export class JsonlFileSource implements AirbyteSource {
     const { handle, snapshot, stamp } = await openFileSnapshot(path, checkpoint.snapshot, 'utf-8', 'jsonl', signal);
     try {
       if (snapshot.size_bytes === 0) {
-        if (startLine > 0) throw new ConfigurationError(`Input file changed since the last checkpoint: ${path}. Reset the stream before syncing again.`);
+        if (startLine > 0) throw new ConfigurationError(`Input file changed since the last checkpoint: ${path}. Reset the stream with a fresh destination or reconcile existing output before replaying.`);
         yield streamStateEnvelope(streamName, namespace, startLine, snapshot);
         return;
       }
 
-      const lines = readUtf8Lines(readFileSnapshot(handle, snapshot.size_bytes, stamp, signal), path, signal, maxLineBytes);
+      const prefix = new FileCheckpointPrefix(snapshot, 'utf-8');
+      const lines = readUtf8Lines(readFileSnapshot(handle, snapshot.size_bytes, stamp, prefix, signal), path, signal, maxLineBytes);
       let lineNumber = 0;
       let recordsSinceCheckpoint = 0;
       let lastCheckpointLine = startLine;
@@ -165,7 +167,7 @@ export class JsonlFileSource implements AirbyteSource {
         recordsSinceCheckpoint += 1;
 
         if (recordsSinceCheckpoint >= checkpointInterval) {
-          yield streamStateEnvelope(streamName, namespace, lineNumber, snapshot);
+          yield streamStateEnvelope(streamName, namespace, lineNumber, prefix.checkpoint());
           recordsSinceCheckpoint = 0;
           lastCheckpointLine = lineNumber;
           emittedState = true;
@@ -175,7 +177,7 @@ export class JsonlFileSource implements AirbyteSource {
       throwIfAborted(signal);
       await verifyFileSnapshot(handle, snapshot, stamp, signal);
       if (startLine > lineNumber) {
-        throw new ConfigurationError(`Input file changed since the last checkpoint: ${path}. Reset the stream before syncing again.`);
+        throw new ConfigurationError(`Input file changed since the last checkpoint: ${path}. Reset the stream with a fresh destination or reconcile existing output before replaying.`);
       }
       if (!emittedState || lastCheckpointLine !== lineNumber) {
         yield streamStateEnvelope(streamName, namespace, Math.max(startLine, lineNumber), snapshot);
@@ -311,8 +313,11 @@ export class JsonlFileDestination implements AirbyteDestination {
     const release = await acquireLocalFileLock(path, signal);
     let handle: Awaited<ReturnType<typeof open>> | undefined;
     using pendingStates = new DeferredCheckpointQueue<AirbyteStateMessage>();
+    using batch = temporaryPath === undefined && catalog.streams.length === 1 && catalog.streams[0]!.sync_mode === 'incremental'
+      ? new LocalAppendBatch() : undefined;
     let directorySynced = false;
     const syncOutput = async (): Promise<void> => {
+      await batch?.flush(handle!);
       await handle!.sync();
       if (!directorySynced) {
         await syncLocalDirectory(dirname(path));
@@ -355,7 +360,9 @@ export class JsonlFileDestination implements AirbyteDestination {
           if (maxLineBytes !== undefined && Buffer.byteLength(serialized, 'utf8') > maxLineBytes) {
             throw new ConfigurationError(`${path} output record exceeds the ${maxLineBytes}-byte limit`);
           }
-          await handle.writeFile(`${needsSeparator ? '\n' : ''}${serialized}\n`, 'utf8');
+          const text = `${needsSeparator ? '\n' : ''}${serialized}\n`;
+          if (batch) batch.push(text);
+          else await handle.writeFile(text, 'utf8');
           needsSeparator = false;
         } else if (message.type === 'STATE') {
           if (temporaryPath !== undefined) pendingStates.push(message.state);

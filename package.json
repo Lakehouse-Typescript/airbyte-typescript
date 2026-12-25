@@ -1,7 +1,23 @@
 {
   "name": "airbyte-typescript",
   "version": "0.1.0",
-  "description": "TypeScript Airbyte protocol runtime, connector development kit, sync engine, and local control plane",
+  "description": "Build Airbyte connectors and sync data between sources and destinations in TypeScript.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lakehouse-Typescript/airbyte-typescript.git"
+  },
+  "homepage": "https://github.com/Lakehouse-Typescript/airbyte-typescript",
+  "bugs": {
+    "url": "https://github.com/Lakehouse-Typescript/airbyte-typescript/issues"
+  },
+  "keywords": [
+    "airbyte",
+    "connectors",
+    "data-integration",
+    "typescript",
+    "etl",
+    "data-sync"
+  ],
   "license": "Apache-2.0",
   "type": "module",
   "sideEffects": false,
@@ -16,7 +32,7 @@
   },
   "files": [
     "dist/",
-    "src/**/*.ts",
+    "!dist/**/*.map",
     "README.md",
     "LICENSE",
     "NOTICE",
@@ -316,8 +332,9 @@
   "scripts": {
     "lint": "npm run lint:errors",
     "lint:errors": "node scripts/check-error-contracts.mjs",
-    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.json && node scripts/copy-ui-assets.mjs && node scripts/mark-bin-executable.mjs",
-    "prepack": "npm run build",
+    "build": "node scripts/clean-dist.mjs && tsc -p tsconfig.json",
+    "postbuild": "node scripts/copy-ui-assets.mjs && node scripts/mark-bin-executable.mjs",
+    "prepack": "npm run build -- --sourceMap false --declarationMap false",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && node --test test/*.test.mjs",
     "test:coverage": "npm run build && c8 node --test --test-concurrency=6 test/*.test.mjs",
@@ -333,14 +350,14 @@
     "@aws-sdk/lib-storage": "^3.1189.0",
     "@azure/storage-blob": "^12.34.0",
     "@clickhouse/client": "^1.26.0",
-    "@confluentinc/kafka-javascript": "^1.11.1",
     "@databricks/sql": "^2.4.0",
-    "@duckdb/node-api": "^2.0.1-r.1",
     "@google-cloud/bigquery": "^9.7.1",
     "@google-cloud/pubsub": "^6.5.0",
     "@google-cloud/storage": ">=9.1.0",
+    "@types/node-fetch": "^2.6.13",
     "@types/node-int64": ">=0.4.0",
     "@types/pg": ">=8.0.0",
+    "@types/ssh2": "^1.15.6",
     "@types/thrift": ">=0.10.0",
     "@vlasky/zongji": "^0.9.0",
     "ajv": "^8.17.1",
@@ -380,12 +397,13 @@
   },
   "devDependencies": {
     "@babel/parser": ">=7.29.21",
+    "@confluentinc/kafka-javascript": "^1.11.1",
+    "@duckdb/node-api": "^2.0.1-r.1",
     "@types/better-sqlite3": "^9.6.0",
     "@types/mssql": "^12.3.2",
     "@types/node": "^24.10.1",
     "@types/oracledb": "^26.0.1",
     "@types/pg-cursor": "^2.7.2",
-    "@types/ssh2": "^1.15.6",
     "@types/yauzl": "^3.4.0",
     "c8": "12.0.0",
     "jsdom": "29.1.1",
@@ -397,5 +415,17 @@
     },
     "basic-ftp": "^6.2.6",
     "tar": "^8.1.8"
+  },
+  "peerDependencies": {
+    "@confluentinc/kafka-javascript": "^1.11.1",
+    "@duckdb/node-api": "^2.0.1-r.1"
+  },
+  "peerDependenciesMeta": {
+    "@confluentinc/kafka-javascript": {
+      "optional": true
+    },
+    "@duckdb/node-api": {
+      "optional": true
+    }
   }
 }

@@ -40,7 +40,7 @@ export function fileOffsetState(
   const rawSnapshot = blob?.file_snapshot;
   const validOffset = typeof offset === 'number' && Number.isSafeInteger(offset) && offset >= 0;
   if (blob != null && Object.hasOwn(blob, offsetField) && !validOffset) {
-    throw new ConfigurationError('File checkpoint is invalid. Reset the stream before syncing again.');
+    throw new ConfigurationError('File checkpoint is invalid. Reset the stream with a fresh destination or reconcile existing output before replaying.');
   }
   if (rawSnapshot === undefined) {
     return { offset: validOffset ? offset : 0 };
@@ -52,7 +52,7 @@ export function fileOffsetState(
     || !/^[a-f0-9]{64}$/u.test(rawSnapshot.sha256) || typeof rawSnapshot.ends_with_newline !== 'boolean'
     || (rawSnapshot.reader_sha256 !== undefined && (typeof rawSnapshot.reader_sha256 !== 'string'
       || !/^[a-f0-9]{64}$/u.test(rawSnapshot.reader_sha256)))) {
-    throw new ConfigurationError('File checkpoint is invalid. Reset the stream before syncing again.');
+    throw new ConfigurationError('File checkpoint is invalid. Reset the stream with a fresh destination or reconcile existing output before replaying.');
   }
   return { offset, snapshot: {
     size_bytes: rawSnapshot.size_bytes,
@@ -76,11 +76,11 @@ export async function openFileSnapshot(
       throw new ConfigurationError(`Input must be a regular file with a supported size: ${path}`);
     }
     const changed = (): never => {
-      throw new ConfigurationError(`Input file changed since the last checkpoint: ${path}. Reset the stream before syncing again.`);
+      throw new ConfigurationError(`Input file changed since the last checkpoint: ${path}. Reset the stream with a fresh destination or reconcile existing output before replaying.`);
     };
     const readerHash = createHash('sha256').update(reader).digest('hex');
     if (previous?.reader_sha256 !== undefined && previous.reader_sha256 !== readerHash) {
-      throw new ConfigurationError(`Input format changed since the last checkpoint: ${path}. Reset the stream before syncing again.`);
+      throw new ConfigurationError(`Input format changed since the last checkpoint: ${path}. Reset the stream with a fresh destination or reconcile existing output before replaying.`);
     }
     if (previous !== undefined && file.size < previous.size_bytes) changed();
     const hash = createHash('sha256');
@@ -138,17 +138,60 @@ export function fileSnapshotJson(snapshot: FileSnapshot): JsonObject {
   return { ...snapshot };
 }
 
+// A parser may stop partway through a verified block. Feed it at most one
+// physical line at a time so its cursor and the raw byte hash advance together.
+// The CSV parser decides which line endings actually finish a record.
+export class FileCheckpointPrefix {
+  private readonly hash = createHash('sha256');
+  private size = 0;
+  private readonly encoding: string;
+
+  constructor(private readonly snapshot: FileSnapshot, encoding: string) {
+    this.encoding = new TextDecoder(encoding).encoding;
+  }
+
+  *segments(chunk: Buffer): Generator<Buffer> {
+    const little = this.encoding === 'utf-16le';
+    const wide = little || this.encoding === 'utf-16be';
+    const width = wide ? 2 : 1;
+    const unit = (i: number): number => wide
+      ? (little ? chunk.readUInt16LE(i) : chunk.readUInt16BE(i)) : chunk[i]!;
+    let start = 0;
+    // Both block and reader chunk sizes are multiples of a UTF-16 code unit.
+    for (let i = 0; i + width <= chunk.length; i += width) {
+      const code = unit(i);
+      if (code !== 10 && code !== 13) continue;
+      if (code === 13 && i + 2 * width <= chunk.length && unit(i + width) === 10) i += width;
+      yield this.consume(chunk.subarray(start, i + width));
+      start = i + width;
+    }
+    if (start < chunk.length) yield this.consume(chunk.subarray(start));
+  }
+
+  private consume(bytes: Buffer): Buffer {
+    this.hash.update(bytes);
+    this.size += bytes.length;
+    return bytes;
+  }
+
+  checkpoint(): FileSnapshot {
+    if (this.size === this.snapshot.size_bytes) return this.snapshot;
+    return { ...this.snapshot, size_bytes: this.size, sha256: this.hash.copy().digest('hex'), ends_with_newline: true };
+  }
+}
+
 export async function* readFileSnapshot(
   handle: FileHandle,
   size: number,
   stamp: FileStamp,
+  prefix: FileCheckpointPrefix,
   signal?: AbortSignal,
 ): AsyncGenerator<Buffer> {
   for (let position = 0; position < size; position += snapshotBlockBytes) {
     const block = await readVerifiedFileBlock(handle, position, Math.min(snapshotBlockBytes, size - position), stamp, signal);
     for (let offset = 0; offset < block.length; offset += readerChunkBytes) {
       signal?.throwIfAborted();
-      yield block.subarray(offset, offset + readerChunkBytes);
+      yield* prefix.segments(block.subarray(offset, offset + readerChunkBytes));
     }
   }
 }
@@ -188,7 +231,7 @@ async function verifyFileBlocks(handle: FileHandle, size: number, stamp: FileSta
 }
 
 function changedDuringSync(): never {
-  throw new ConfigurationError('Input file changed during the sync. Reset the stream before syncing again.');
+  throw new ConfigurationError('Input file changed during the sync. Reset the stream with a fresh destination or reconcile existing output before replaying.');
 }
 
 export async function verifyFileSnapshot(

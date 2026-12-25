@@ -1,3 +1,4 @@
+import { LocalAppendBatch } from '../core/local-append-batch.js';
 import { DeferredCheckpointQueue } from '../core/temporary-checkpoints.js';
 import { snapshotDestinationMessage } from '../protocol/message-snapshot.js';
 import { randomUUID } from 'node:crypto';
@@ -12,7 +13,7 @@ import { acquireLocalFileLock, localOutputLockPath } from '../core/local-file-lo
 import { canonicalLocalPath } from '../core/local-path.js';
 import { syncLocalDirectory } from '../core/local-file-sync.js';
 import { inspectLocalAppendTail } from '../core/local-append-tail.js';
-import { fileOffsetState, fileSnapshotJson, openFileSnapshot, readFileSnapshot, verifyFileSnapshot, type FileSnapshot, type FileStamp } from './file-checkpoint.js';
+import { FileCheckpointPrefix, fileOffsetState, fileSnapshotJson, openFileSnapshot, readFileSnapshot, verifyFileSnapshot, type FileSnapshot, type FileStamp } from './file-checkpoint.js';
 import type { FileHandle } from 'node:fs/promises';
 import type {
   AirbyteCatalog,
@@ -148,6 +149,7 @@ export class CsvFileSource implements AirbyteSource {
       options.columnNames ?? null, [...options.nullValues].sort()]);
     const { handle, snapshot, stamp } = await openFileSnapshot(options.path, checkpoint.snapshot, options.encoding, reader, signal);
     try {
+      const prefix = new FileCheckpointPrefix(snapshot, options.encoding);
       let columns = options.hasHeader ? undefined : options.columnNames;
       const configuredColumns = schemaPropertyNames(configuredStream.stream.json_schema);
       const assertConfiguredColumns = (actual: string[]): void => {
@@ -167,7 +169,7 @@ export class CsvFileSource implements AirbyteSource {
       let emittedState = false;
 
       for await (const row of readCsvRows(options.path, options.delimiter, options.encoding, signal,
-        { handle, size: snapshot.size_bytes, stamp })) {
+        { handle, size: snapshot.size_bytes, stamp, prefix })) {
         throwIfAborted(signal);
         if (!headerResolved) {
           if (isBlankRow(row)) continue;
@@ -204,7 +206,7 @@ export class CsvFileSource implements AirbyteSource {
         recordsSinceCheckpoint += 1;
 
         if (recordsSinceCheckpoint >= options.checkpointInterval) {
-          yield streamStateEnvelope(options.streamName, options.namespace, dataRow, snapshot);
+          yield streamStateEnvelope(options.streamName, options.namespace, dataRow, prefix.checkpoint());
           recordsSinceCheckpoint = 0;
           lastCheckpointRow = dataRow;
           emittedState = true;
@@ -214,7 +216,7 @@ export class CsvFileSource implements AirbyteSource {
       await verifyFileSnapshot(handle, snapshot, stamp, signal);
       if (!headerResolved && snapshot.size_bytes > 0) assertConfiguredColumns([]);
       if (startRow > dataRow) {
-        throw new ConfigurationError(`Input file changed since the last checkpoint: ${options.path}. Reset the stream before syncing again.`);
+        throw new ConfigurationError(`Input file changed since the last checkpoint: ${options.path}. Reset the stream with a fresh destination or reconcile existing output before replaying.`);
       }
       if (!emittedState || lastCheckpointRow !== dataRow) {
         yield streamStateEnvelope(options.streamName, options.namespace, Math.max(startRow, dataRow), snapshot);
@@ -302,8 +304,11 @@ export class CsvFileDestination implements AirbyteDestination {
     const temporaryPath = overwrite ? `${path}.${process.pid}.${randomUUID()}.overwrite` : undefined;
     const release = await acquireLocalFileLock(path, signal);
     let handle: Awaited<ReturnType<typeof open>> | undefined;
+    using batch = !overwrite && configured.sync_mode === 'incremental'
+      ? new LocalAppendBatch() : undefined;
     let directorySynced = false;
     const syncOutput = async (): Promise<void> => {
+      await batch?.flush(handle!);
       await handle!.sync();
       if (!directorySynced) {
         await syncLocalDirectory(dirname(path));
@@ -332,7 +337,9 @@ export class CsvFileDestination implements AirbyteDestination {
 
       handle = await open(temporaryPath ?? path, overwrite ? 'wx' : 'a', 0o600);
       if (overwrite || fileSize === 0) {
-        await handle.writeFile(`${encodeCsvRow(columns, delimiter)}\r\n`, 'utf8');
+        const text = `${encodeCsvRow(columns, delimiter)}\r\n`;
+        if (batch) batch.push(text);
+        else await handle.writeFile(text, 'utf8');
       }
 
       const streamKey = descriptorKey(configured.stream.name, configured.stream.namespace);
@@ -344,7 +351,9 @@ export class CsvFileDestination implements AirbyteDestination {
           if (descriptorKey(record.stream, record.namespace) !== streamKey) continue;
           const data = projectAirbyteRecordData(record.data, configured.stream.json_schema);
           const row = columns.map((column) => encodeCsvCell(Object.hasOwn(data, column) ? data[column] : undefined, delimiter));
-          await handle.writeFile(`${needsSeparator ? '\r\n' : ''}${row.join(delimiter)}\r\n`, 'utf8');
+          const text = `${needsSeparator ? '\r\n' : ''}${row.join(delimiter)}\r\n`;
+          if (batch) batch.push(text);
+          else await handle.writeFile(text, 'utf8');
           needsSeparator = false;
         } else if (message.type === 'STATE') {
           if (overwrite) pendingStates.push(message.state);
@@ -424,7 +433,7 @@ async function* readCsvRows(
   delimiter: string,
   encoding: string,
   signal?: AbortSignal,
-  snapshot?: { handle: FileHandle; size: number; stamp: FileStamp },
+  snapshot?: { handle: FileHandle; size: number; stamp: FileStamp; prefix: FileCheckpointPrefix },
 ): AsyncGenerator<string[]> {
   let decoder: TextDecoder;
   try {
@@ -436,7 +445,7 @@ async function* readCsvRows(
   const parser = new CsvRowParser(path, delimiter);
   const input = snapshot === undefined
     ? createReadStream(path, signal === undefined ? {} : { signal })
-    : readFileSnapshot(snapshot.handle, snapshot.size, snapshot.stamp, signal);
+    : readFileSnapshot(snapshot.handle, snapshot.size, snapshot.stamp, snapshot.prefix, signal);
   try {
     for await (const chunk of input) {
       throwIfAborted(signal);

@@ -1,12 +1,12 @@
 import { setJsonProperty } from '../core/json-value.js';
 import { resolve } from 'node:path';
-import { DuckDBArrayType, DuckDBInstance, DuckDBListType, DuckDBMapType, DuckDBStructType } from '@duckdb/node-api';
+import type { DuckDBInstance } from '@duckdb/node-api';
+import { duckDbDriver } from './duckdb-driver.js';
 import type { DuckDBType, Json as DuckDBJson } from '@duckdb/node-api';
 import { ConfigurationError } from '../core/errors.js';
 import { ConnectorStateManager } from '../core/state-manager.js';
 import { stateEnvelope } from '../protocol/messages.js';
 import { AIRBYTE_PROTOCOL_VERSION } from '../protocol/types.js';
-import { duckDbJsonValue } from './duckdb-json.js';
 import type {
   AirbyteCatalog,
   AirbyteConnectionStatus,
@@ -220,6 +220,7 @@ export class DuckDbSource implements AirbyteSource {
         let latestCursor = previousCursor;
         const columnNames = result.columnNames().filter((name) => !finiteCursor || name !== finiteAlias);
         try {
+          const { duckDbJsonValue } = await import('./duckdb-json.js');
           for await (const rows of result.yieldConvertedRows(duckDbJsonValue)) {
             throwIfAborted(signal);
             for (const row of rows) {
@@ -278,7 +279,7 @@ async function openSourceDatabase(config: JsonObject, signal?: AbortSignal): Pro
   const apiKey = optionalString(config.motherduck_api_key);
   if (apiKey !== undefined) options.motherduck_token = apiKey;
 
-  const instance = await DuckDBInstance.fromCache(path, options);
+  const instance = await duckDbDriver().DuckDBInstance.fromCache(path, options);
   try {
     return { instance, connection: await instance.connect() };
   } catch (error) {
@@ -432,6 +433,7 @@ function sourceStream(table: DuckDbSourceTable, columns: DuckDbColumn[], cursorF
 }
 
 function schemaForDuckDbType(columnType: string, logicalType?: DuckDBType): JsonObject {
+  const { DuckDBArrayType, DuckDBListType, DuckDBMapType, DuckDBStructType } = duckDbDriver();
   if (logicalType instanceof DuckDBStructType && !logicalType.isTuple) {
     const properties = Object.fromEntries(logicalType.entryNames.map((name, index) => {
       const type = logicalType.entryTypes[index];

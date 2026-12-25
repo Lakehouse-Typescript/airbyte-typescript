@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { posix } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-test('the package includes every export and source-map target', () => {
+test('the package includes every export and CLI while excluding development sources and maps', () => {
   const root = fileURLToPath(new URL('..', import.meta.url));
   const args = ['pack', '--dry-run', '--ignore-scripts', '--json'];
   const npm = process.env.npm_execpath;
@@ -26,13 +25,6 @@ test('the package includes every export and source-map target', () => {
   for (const name of ['spec/airbyte_protocol_v0.yaml', 'spec/AIRBYTE_PROTOCOL_LICENSE', 'LICENSE', 'NOTICE']) {
     assert.ok(files.has(name), name);
   }
-  const maps = [...files.keys()].filter((name) => name.startsWith('dist/') && name.endsWith('.map'));
-  assert.ok(maps.length > 0);
-  for (const name of maps) {
-    const map = JSON.parse(readFileSync(new URL(`../${name}`, import.meta.url), 'utf8'));
-    for (const source of map.sources ?? []) {
-      const target = posix.normalize(posix.join(posix.dirname(name), map.sourceRoot ?? '', source));
-      assert.ok(files.has(target), `${name} refers to missing ${target}`);
-    }
-  }
+  const developmentFiles = [...files.keys()].filter((name) => name.startsWith('src/') || name.endsWith('.map'));
+  assert.deepEqual(developmentFiles, []);
 });
