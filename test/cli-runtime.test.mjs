@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -9,6 +9,16 @@ import { fileURLToPath } from 'node:url';
 import { runCli } from '../dist/cli.js';
 
 const cli = fileURLToPath(new URL('../dist/cli.js', import.meta.url));
+test('npm bin symlink runs the CLI', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'airbyte-bin-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const bin = join(dir, 'airbyte');
+  await symlink(cli, bin, 'file');
+  const help = spawnSync(process.execPath, [bin, '--help'], { encoding: 'utf8' });
+  assert.equal(help.status, 0, help.stderr);
+  assert.match(help.stdout, /airbyte sync/u);
+});
+
 function run(args) {
   return spawnSync(process.execPath, [cli, ...args], { encoding: 'utf8', timeout: 15000 });
 }

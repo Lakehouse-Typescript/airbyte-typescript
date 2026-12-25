@@ -167,12 +167,12 @@ export interface SchemaChangeSummary {
   breakingChanges: string[];
 }
 
-export interface SelectedFieldConfiguration extends JsonObject {
+export type SelectedFieldConfiguration = JsonObject & {
   fieldPath?: string[];
   field_path?: string[];
-}
+};
 
-export interface ConnectionStreamConfiguration extends JsonObject {
+export type ConnectionStreamConfiguration = JsonObject & {
   name?: string;
   namespace?: string | null;
   streamName?: string;
@@ -199,7 +199,7 @@ export interface ConnectionStreamConfiguration extends JsonObject {
   mappers?: JsonObject[];
   selectedFields?: Array<SelectedFieldConfiguration | string[]>;
   selected_fields?: Array<SelectedFieldConfiguration | string[]>;
-}
+};
 
 export interface ConnectionConfigurations extends JsonObject {
   streams: ConnectionStreamConfiguration[];
