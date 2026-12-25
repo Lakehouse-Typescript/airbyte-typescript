@@ -8,6 +8,7 @@ const DEFAULT_MAX_AIRBYTE_LINE_BYTES = 128 * 1024 * 1024;
 
 export interface ReadAirbyteMessagesOptions {
   unrecognizedLinesAsLogs?: boolean;
+  /** Maximum UTF-8 bytes per line. Defaults to 128 MiB. Use null for unlimited lines. */
   maxLineBytes?: number | null;
 }
 

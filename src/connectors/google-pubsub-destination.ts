@@ -1,6 +1,5 @@
 import { snapshotDestinationMessage } from '../protocol/message-snapshot.js';
 import { PubSub } from '@google-cloud/pubsub';
-import type { PublishOptions } from '@google-cloud/pubsub';
 import type { JWTInput } from 'google-auth-library';
 import { randomUUID } from 'node:crypto';
 import { ConfigurationError, SyncError } from '../core/errors.js';
@@ -38,8 +37,18 @@ export interface GooglePubSubTopic {
   }): Promise<string>;
 }
 
+/** The publishing settings supplied by the connector to each topic. */
+export interface GooglePubSubPublishOptions {
+  messageOrdering: boolean;
+  batching: {
+    maxMilliseconds: number;
+    maxMessages: number;
+    maxBytes: number;
+  };
+}
+
 export interface GooglePubSubClient {
-  topic(name: string, options: PublishOptions): GooglePubSubTopic;
+  topic(name: string, options: GooglePubSubPublishOptions): GooglePubSubTopic;
   close(): Promise<void>;
 }
 
@@ -276,7 +285,7 @@ function parseConfiguration(config: JsonObject): GooglePubSubConfiguration {
   };
 }
 
-function publishOptions(settings: GooglePubSubConfiguration): PublishOptions {
+function publishOptions(settings: GooglePubSubConfiguration): GooglePubSubPublishOptions {
   const batching = settings.batchingEnabled
     ? {
       maxMilliseconds: settings.batchingDelayThreshold,
