@@ -8,6 +8,7 @@
 ## Move data
 
 - Read CSV files, Google Sheets and services such as GitHub, Shopify and Stripe.
+- Read Feather files with nested values and 64-bit integers. Infer the schema even for an empty file.
 - Write records to local files, Google Sheets or Google Cloud Pub/Sub.
 
 ## Resume a sync
