@@ -438,7 +438,18 @@ For OAuth, set `credentials.auth_type` to `Client` and provide `client_id`, `cli
 
 The spreadsheet needs capacity for the staging worksheets during an overwrite. After an abrupt process termination, hidden worksheets named `__airbyte_stage_*` can be removed once the sync has stopped. Append streams in a retried mixed run can replay records.
 
+## Resume local file syncs
+
+Import `JsonlFileSource` and `JsonlFileDestination` from `airbyte-typescript/connectors/jsonl-file`,
+`runLocalSync` from `airbyte-typescript/engine` and `FileStateStore` from
+`airbyte-typescript/state`. For incremental append, use the same state file
+on each run. The destination confirms a checkpoint after it writes the batch.
+After repairing a partial line, rerun with the saved state to resume from
+the confirmed prefix.
+
 ## Google Pub/Sub destination
+
+Install the adapter SDK alongside Airbyte with `npm install airbyte-typescript @google-cloud/pubsub`. The connector loads the SDK when it opens a client. Local file syncs need only `airbyte-typescript`.
 
 The built-in Google Pub/Sub destination appends records from every configured stream to one topic. It publishes the Airbyte record envelope with _stream and optional _namespace message attributes. Messages can be ordered by stream and batched by delay, element count, and request size.
 

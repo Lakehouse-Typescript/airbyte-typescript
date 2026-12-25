@@ -1,5 +1,5 @@
 import { snapshotDestinationMessage } from '../protocol/message-snapshot.js';
-import { PubSub } from '@google-cloud/pubsub';
+import { createRequire } from 'node:module';
 import type { JWTInput } from 'google-auth-library';
 import { randomUUID } from 'node:crypto';
 import { ConfigurationError, SyncError } from '../core/errors.js';
@@ -15,6 +15,18 @@ import type {
   ConnectorSpecification,
   JsonObject,
 } from '../protocol/types.js';
+
+const require = createRequire(import.meta.url);
+
+function defaultClient(options: GooglePubSubClientOptions): GooglePubSubClient {
+  let sdk: typeof import('@google-cloud/pubsub');
+  try {
+    sdk = require('@google-cloud/pubsub') as typeof import('@google-cloud/pubsub');
+  } catch (cause) {
+    throw new ConfigurationError('Google Pub/Sub requires npm install @google-cloud/pubsub', { cause });
+  }
+  return new sdk.PubSub(options);
+}
 
 interface GooglePubSubConfiguration {
   projectId: string;
@@ -133,7 +145,7 @@ export class GooglePubSubDestination implements AirbyteDestination {
   private readonly clientFactory: (options: GooglePubSubClientOptions) => GooglePubSubClient;
 
   constructor(options: GooglePubSubDestinationOptions = {}) {
-    this.clientFactory = options.clientFactory ?? ((clientOptions) => new PubSub(clientOptions));
+    this.clientFactory = options.clientFactory ?? defaultClient;
   }
 
   spec(): ConnectorSpecification {

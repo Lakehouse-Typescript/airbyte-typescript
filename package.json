@@ -56,6 +56,10 @@
       "types": "./dist/runtime/index.d.ts",
       "default": "./dist/runtime/index.js"
     },
+    "./state": {
+      "types": "./dist/state/index.d.ts",
+      "default": "./dist/state/index.js"
+    },
     "./engine": {
       "types": "./dist/engine/index.d.ts",
       "default": "./dist/engine/index.js"
@@ -352,7 +356,6 @@
     "@clickhouse/client": "^1.26.0",
     "@databricks/sql": "^2.4.0",
     "@google-cloud/bigquery": "^9.7.1",
-    "@google-cloud/pubsub": "^6.5.0",
     "@google-cloud/storage": ">=9.1.0",
     "@types/node-fetch": "^2.6.13",
     "@types/node-int64": ">=0.4.0",
@@ -396,6 +399,7 @@
     "yauzl": "^3.4.0"
   },
   "devDependencies": {
+    "@google-cloud/pubsub": "^6.5.0",
     "@babel/parser": ">=7.29.21",
     "@confluentinc/kafka-javascript": "^1.11.1",
     "@duckdb/node-api": "^2.0.1-r.1",
@@ -417,10 +421,14 @@
     "tar": "^8.1.8"
   },
   "peerDependencies": {
+    "@google-cloud/pubsub": "^6.5.0",
     "@confluentinc/kafka-javascript": "^1.11.1",
     "@duckdb/node-api": "^2.0.1-r.1"
   },
   "peerDependenciesMeta": {
+    "@google-cloud/pubsub": {
+      "optional": true
+    },
     "@confluentinc/kafka-javascript": {
       "optional": true
     },

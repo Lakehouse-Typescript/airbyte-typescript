@@ -4,10 +4,10 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { CsvFileDestination, CsvFileSource } from '../dist/connectors/csv-file.js';
-import { JsonlFileDestination, JsonlFileSource } from '../dist/connectors/jsonl-file.js';
-import { runLocalSync } from '../dist/engine/sync.js';
-import { FileStateStore } from '../dist/state/file-state-store.js';
+import { CsvFileDestination, CsvFileSource } from 'airbyte-typescript/connectors/csv-file';
+import { JsonlFileDestination, JsonlFileSource } from 'airbyte-typescript/connectors/jsonl-file';
+import { runLocalSync } from 'airbyte-typescript/engine';
+import { FileStateStore } from 'airbyte-typescript/state';
 
 async function workspace(t) {
   const dir = await mkdtemp(join(tmpdir(), 'airbyte-recovery-'));
