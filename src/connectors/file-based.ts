@@ -7,7 +7,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { createGunzip } from 'node:zlib';
-import { tableFromIPC } from 'apache-arrow';
+import { tableFromIPC, type DataType as FeatherType } from 'arrow-typescript';
 import jsonTokenParser from 'stream-json/web/parser.js';
 import pick from 'stream-json/web/filters/pick.js';
 import streamArray from 'stream-json/web/streamers/stream-array.js';
@@ -2004,7 +2004,7 @@ class FeatherFileParser implements FileBasedParser {
     const options = readerOptions(context.streamConfig);
     this.validateOptions(options);
     const records: JsonObject[] = [];
-    let emptyFileFields: Array<{ name: string; type: { toString(): string } }> = [];
+    let emptyFileFields: Array<{ name: string; type: FeatherType }> = [];
     for (const file of context.files) {
       const fileContext: FileBasedParserContext = {
         configuration: context.configuration,
@@ -2368,7 +2368,7 @@ function parseFeatherBytes(bytes: Uint8Array) {
 }
 
 interface FeatherColumnSelection {
-  fields: Array<{ name: string; type: { toString(): string } }>;
+  fields: Array<{ name: string; type: FeatherType }>;
   indexes: number[];
 }
 
@@ -2431,13 +2431,33 @@ function featherRecordAt(
     const field = selection.fields[selectedIndex]!;
     const column = table.getChildAt(columnIndex);
     if (!column) throw new SyntaxError(`Feather column ${field.name} is missing in ${file}`);
-    defineJsonProperty(record, field.name, featherValueToJson(column.get(rowIndex), `${file}.${field.name}`));
+    defineJsonProperty(record, field.name, featherValueToJson(featherValue(column.get(rowIndex), field.type), `${file}.${field.name}`));
   }
   return record;
 }
 
-function featherTypeSchema(type: { toString(): string }): JsonObject {
-  const name = type.toString().toLowerCase().split('<', 1)[0] ?? '';
+// Keep the connector's millisecond JSON convention for temporal values.
+function featherValue(value: unknown, type: FeatherType): unknown {
+  if (value == null) return null;
+  if (type === 'date32') return Number(value) * 86_400_000;
+  if (typeof type === 'string') return value;
+  if (type.kind === 'timestamp') {
+    return Number(value) * ({ s: 1000, ms: 1, us: 0.001, ns: 0.000001 })[type.unit];
+  }
+  if (type.kind === 'struct') {
+    return Object.fromEntries(type.fields.map((f) =>
+      [f.name, featherValue((value as Record<string, unknown>)[f.name], f.type)]));
+  }
+  if (type.kind === 'map' && typeof type.child.type === 'object' && type.child.type.kind === 'struct') {
+    const item = type.child.type.fields[1]!;
+    return Object.fromEntries((value as [unknown, unknown][]).map(([key, v]) => [String(key), featherValue(v, item.type)]));
+  }
+  if ('child' in type && Array.isArray(value)) return value.map((v) => featherValue(v, type.child.type));
+  return value;
+}
+
+function featherTypeSchema(type: FeatherType): JsonObject {
+  const name = (typeof type === 'string' ? type : type.kind).toLowerCase();
   if (/bool/u.test(name)) return { type: ['boolean', 'null'] };
   if (/int|uint|float|double|decimal/u.test(name)) return { type: ['number', 'null'] };
   if (/timestamp|date|time/u.test(name)) return { type: ['string', 'null'], format: 'date-time' };

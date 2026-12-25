@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { gzipSync } from 'node:zlib';
 import test from 'node:test';
 import {
-  Binary, Bool, Field, Int32, Int64, List, Struct, TimestampMillisecond, Utf8,
+  field, list, struct, timestamp,
   tableFromArrays, tableToIPC, vectorFromArray,
-} from 'apache-arrow';
+} from 'arrow-typescript';
 import avro from 'avsc';
 import { parquetWriteBuffer } from 'hyparquet-writer';
 import xlsx from 'node-xlsx';
@@ -99,12 +99,12 @@ test('reads binary Avro, Excel, Feather and Parquet files with schema inference'
 
 test('preserves nested Feather values and large integers, and types empty files', async () => {
   const fields = [
-    ['id', new Int64(), [1n, 9007199254740993n, null]],
-    ['active', new Bool(), [true, false, null]],
-    ['timestamp', new TimestampMillisecond(), [new Date('2025-01-01Z'), new Date('2025-02-01Z'), null]],
-    ['binary', new Binary(), [new Uint8Array([0, 255]), new Uint8Array([1]), null]],
-    ['tags', new List(new Field('item', new Utf8(), true)), [['a', 'b'], [], null]],
-    ['detail', new Struct([new Field('name', new Utf8(), true), new Field('count', new Int32(), true)]),
+    ['id', 'int64', [1n, 9007199254740993n, null]],
+    ['active', 'bool', [true, false, null]],
+    ['timestamp', timestamp('ms'), [BigInt(Date.parse('2025-01-01Z')), BigInt(Date.parse('2025-02-01Z')), null]],
+    ['binary', 'binary', [new Uint8Array([0, 255]), new Uint8Array([1]), null]],
+    ['tags', list('utf8'), [['a', 'b'], [], null]],
+    ['detail', struct([field('name', 'utf8', true), field('count', 'int32', true)]),
       [{ name: 'A01', count: 2 }, { name: 'B02', count: 3 }, null]],
   ];
   const table = (empty) => tableFromArrays(Object.fromEntries(fields.map(([name, type, values]) =>
