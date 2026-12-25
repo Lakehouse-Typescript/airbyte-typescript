@@ -5,7 +5,7 @@ Node.js 22.15.0+ · [`npm install airbyte-typescript`][lh-pkg] ·
 
 Airbyte TypeScript provides protocol models, a connector development kit, and a local runtime for data integrations. It supports Airbyte Protocol `0.19.0`, newline-delimited JSON transport, durable checkpoints, and the Airbyte OSS connector registry. Syncs accept connector protocol versions from `0.0.0` through `0.19.0`; connectors without a declared version use Airbyte's default `0.2.0`.
 
-[Quick start](#quick-start) · [Development](#development) · [License](LICENSE)
+[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/FEATURES.md) · [Development](#development) · [License](LICENSE)
 
 ## Quick start
 
