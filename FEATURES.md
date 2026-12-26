@@ -1,4 +1,6 @@
-# Airbyte features
+# Airbyte TypeScript features
+
+[Quick start](README.md#quick-start) · [airbyte-typescript](README.md)
 
 ## Build connectors
 

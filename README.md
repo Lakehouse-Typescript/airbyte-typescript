@@ -1,9 +1,11 @@
-# Airbyte TypeScript
+# Airbyte TypeScript — Data connectors and syncs
+
+Build Airbyte connectors in TypeScript and run local data syncs with durable checkpoints. Use the connector development kit, newline-delimited JSON transport, and Airbyte OSS connector registry.
+
+Syncs accept Airbyte Protocol versions from `0.0.0` through `0.19.0`. Connectors that omit the version use Airbyte’s default, `0.2.0`.
 
 Node.js 22.15.0+ · [`npm install airbyte-typescript`][lh-pkg] ·
 [Ecosystem][lh-hub]
-
-Airbyte TypeScript provides protocol models, a connector development kit, and a local runtime for data integrations. It supports Airbyte Protocol `0.19.0`, newline-delimited JSON transport, durable checkpoints, and the Airbyte OSS connector registry. Syncs accept connector protocol versions from `0.0.0` through `0.19.0`; connectors without a declared version use Airbyte's default `0.2.0`.
 
 [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/FEATURES.md) · [Development](#development) · [License](LICENSE)
 

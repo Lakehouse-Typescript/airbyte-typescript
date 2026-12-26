@@ -1,7 +1,7 @@
 {
   "name": "airbyte-typescript",
   "version": "0.3.0",
-  "description": "Build Airbyte connectors and sync data between sources and destinations in TypeScript.",
+  "description": "Build Airbyte connectors in TypeScript and run local data syncs with durable checkpoints.",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Lakehouse-Typescript/airbyte-typescript.git"
