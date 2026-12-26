@@ -9,6 +9,8 @@ Airbyte TypeScript provides protocol models, a connector development kit, and a 
 
 ## Quick start
 
+The installed command is `airbyte`. Its aliases are `airbyte-ts` and `airbyte-typescript`.
+
 Use Node.js 22.15 or newer with npm.
 
 Create a newline-delimited JSON input file at `input.jsonl`:

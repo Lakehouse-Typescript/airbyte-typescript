@@ -58,3 +58,16 @@ test('a misspelled catalog option preserves the destination', async () => {
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('each command shows its own help before opening files or starting a connector', async (t) => {
+  const lines = [];
+  t.mock.method(console, 'log', (line) => lines.push(line));
+  t.mock.method(process.stdout, 'write', () => true);
+  for (const command of ['sync', 'serve', 'import-control-plane', 'actor']) {
+    for (const flag of ['-h', '--help']) {
+      lines.length = 0;
+      assert.equal(await runCli([command, flag]), 0);
+      assert.ok(lines[0].startsWith(`Usage: airbyte ${command} `));
+    }
+  }
+});

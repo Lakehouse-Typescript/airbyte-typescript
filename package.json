@@ -28,7 +28,8 @@
   },
   "bin": {
     "airbyte": "./dist/cli.js",
-    "airbyte-ts": "./dist/cli.js"
+    "airbyte-ts": "./dist/cli.js",
+    "airbyte-typescript": "./dist/cli.js"
   },
   "files": [
     "dist/",

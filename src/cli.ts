@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
@@ -24,6 +25,11 @@ import {
 } from './runtime/process-actor.js';
 import type { ProcessConnectorCommand } from './runtime/process-actor.js';
 import { FileStateStore } from './state/file-state-store.js';
+
+const invokedName = process.argv[1]?.split(/[\\/]/).pop();
+const cliName = invokedName === 'airbyte-ts' || invokedName === 'airbyte-typescript'
+  ? invokedName
+  : 'airbyte';
 
 interface Flags {
   [name: string]: string;
@@ -328,10 +334,10 @@ async function actor(args: string[]): Promise<number> {
 
   const [role, connectorName, command, ...commandArgs] = protocolArgs;
   if (role !== 'source' && role !== 'destination') {
-    throw new TypeError('Usage: airbyte actor <source|destination> <connector> <protocol-command> [options] [--connector-registry-url <url-or-file>]');
+    throw new TypeError(`Usage: ${cliName} actor <source|destination> <connector> <protocol-command> [options] [--connector-registry-url <url-or-file>]`);
   }
   if (!connectorName || !command) {
-    throw new TypeError('Usage: airbyte actor <source|destination> <connector> <protocol-command> [options] [--connector-registry-url <url-or-file>]');
+    throw new TypeError(`Usage: ${cliName} actor <source|destination> <connector> <protocol-command> [options] [--connector-registry-url <url-or-file>]`);
   }
   const registry = new AirbyteConnectorRegistry({
     ...(connectorRegistryUrl === undefined ? {} : { url: connectorRegistryUrl }),
@@ -349,24 +355,48 @@ async function actor(args: string[]): Promise<number> {
   ));
 }
 
-function printHelp(): void {
-  process.stdout.write(`Airbyte TypeScript\n\n`);
-  process.stdout.write(`Commands:\n`);
-  process.stdout.write(`  airbyte sync (--source <connector> | --source-executable <program> | --source-image <image>) --source-config <file> (--destination <connector> | --destination-executable <program> | --destination-image <image>) --destination-config <file> [--catalog <file>] [--state <file>] [--socket-count <1-1024>] [--connector-registry-url <url-or-file>]\n`);
-  process.stdout.write(`  airbyte serve [--host 127.0.0.1] [--port 8000] [--data-dir .airbyte] [--database .airbyte/airbyte.db | --database-url <url>] [--socket-count <1-1024>] [--connector-registry-url <url-or-file>] [--no-auth]\n`);
-  process.stdout.write(`  airbyte import-control-plane --from-sqlite <path> --database-url <postgres-url>\n`);
-  process.stdout.write(`  airbyte actor <source|destination> <connector> <protocol-command> [options] [--connector-registry-url <url-or-file>]\n\n`);
+const commandUsage: Readonly<Record<string, string>> = {
+  'sync': '(--source <connector> | --source-executable <program> | --source-image <image>) --source-config <file> (--destination <connector> | --destination-executable <program> | --destination-image <image>) --destination-config <file> [--catalog <file>] [--state <file>] [--socket-count <1-1024>] [--connector-registry-url <url-or-file>]',
+  'serve': '[--host 127.0.0.1] [--port 8000] [--data-dir .airbyte] [--database .airbyte/airbyte.db | --database-url <url>] [--socket-count <1-1024>] [--connector-registry-url <url-or-file>] [--no-auth]',
+  'import-control-plane': '--from-sqlite <path> --database-url <postgres-url>',
+  'actor': '<source|destination> <connector> <protocol-command> [options] [--connector-registry-url <url-or-file>]',
+};
+
+function printHelp(command?: string): void {
+  if (command) {
+    if (!Object.hasOwn(commandUsage, command)) {
+      throw new TypeError(`Unknown command: ${command}. Run ${cliName} --help for usage.`);
+    }
+    console.log(`Usage: ${cliName} ${command} ${commandUsage[command]}`);
+    if (command === 'serve' || command === 'import-control-plane') return;
+  } else {
+    console.log('Airbyte TypeScript\n\nUsage:');
+    for (const [name, usage] of Object.entries(commandUsage)) {
+      console.log(`  ${cliName} ${name} ${usage}`);
+    }
+  }
+  console.log();
   process.stdout.write(`Built-in sources: ${listBuiltinConnectors('source').join(', ')}\n`);
   process.stdout.write(`Built-in destinations: ${listBuiltinConnectors('destination').join(', ')}\n`);
   process.stdout.write(`Public OSS connectors resolve from the Airbyte registry by name.\n`);
   process.stdout.write(`Connector modules export a source/destination object, class, or createSource/createDestination factory.\n`);
   process.stdout.write(`Process connectors accept JSON argument arrays; Docker images mount protocol files at /airbyte.\n`);
+  console.log('\nOptions:\n  -h, --help  Show this help\n  --version   Print the version');
 }
 
 export async function runCli(args = process.argv.slice(2)): Promise<number> {
+  if (args.length === 1 && args[0] === '--version') {
+    const { version } = createRequire(import.meta.url)('../package.json') as { version: string };
+    console.log(version);
+    return 0;
+  }
   const [command, ...rest] = args;
   if (command === 'help' || command === '--help' || command === '-h' || command === undefined) {
-    printHelp();
+    printHelp(command === 'help' ? rest[0] : undefined);
+    return 0;
+  }
+  if (rest[0] === '--help' || rest[0] === '-h') {
+    printHelp(command);
     return 0;
   }
   if (command === 'actor') return actor(rest);
@@ -382,7 +412,7 @@ export async function runCli(args = process.argv.slice(2)): Promise<number> {
     await sync(parseFlags(rest, commandFlags.sync));
     return 0;
   }
-  throw new TypeError(`Unknown command: ${command}`);
+  throw new TypeError(`Unknown command: ${command}. Run ${cliName} --help for usage.`);
 }
 
 async function main(): Promise<void> {
