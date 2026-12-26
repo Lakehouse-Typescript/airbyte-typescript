@@ -7,7 +7,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { createGunzip } from 'node:zlib';
-import { tableFromIPC, type DataType as FeatherType } from 'arrow-typescript';
+import type { tableFromIPC, DataType as FeatherType } from 'arrow-typescript';
 import jsonTokenParser from 'stream-json/web/parser.js';
 import pick from 'stream-json/web/filters/pick.js';
 import streamArray from 'stream-json/web/streamers/stream-array.js';
@@ -15,7 +15,6 @@ import avro from 'avsc';
 import { parquetMetadataAsync, parquetReadObjects } from 'hyparquet';
 import type { AsyncBuffer } from 'hyparquet';
 import { compressors as parquetCompressors } from 'hyparquet-compressors';
-import { parse as parseWorkbook } from 'node-xlsx';
 import { parseAllDocuments } from 'yaml';
 import * as yauzl from 'yauzl';
 import { compileFileUploaderPolicy, stageFileResponse } from './file-uploader.js';
@@ -1786,6 +1785,8 @@ async function readExcelSheet(
   const sheetRows = sampleRowCount !== undefined && Number.isSafeInteger(sampleRowCount)
     ? Math.max(sampleRowCount, 1)
     : undefined;
+  const { parse: parseWorkbook } = await import('node-xlsx');
+  throwIfAborted(context.signal);
   try {
     const worksheets = parseWorkbook<unknown[]>(
       Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
@@ -2361,11 +2362,7 @@ async function readFileBytes(context: FileBasedParserContext): Promise<Uint8Arra
   );
 }
 
-type FeatherTable = ReturnType<typeof parseFeatherBytes>;
-
-function parseFeatherBytes(bytes: Uint8Array) {
-  return tableFromIPC(bytes);
-}
+type FeatherTable = ReturnType<typeof tableFromIPC>;
 
 interface FeatherColumnSelection {
   fields: Array<{ name: string; type: FeatherType }>;
@@ -2375,8 +2372,10 @@ interface FeatherColumnSelection {
 async function readFeatherTable(context: FileBasedParserContext): Promise<FeatherTable> {
   throwIfAborted(context.signal);
   const bytes = await readFileBytes(context);
+  const { tableFromIPC } = await import('arrow-typescript');
+  throwIfAborted(context.signal);
   try {
-    return parseFeatherBytes(bytes);
+    return tableFromIPC(bytes);
   } catch (error) {
     throwIfAborted(context.signal);
     throw new SyntaxError(`Could not parse Feather file ${safeFileUri(context.file.uri)}`, { cause: error });

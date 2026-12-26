@@ -2,8 +2,7 @@ import { DeferredCheckpointQueue } from '../core/temporary-checkpoints.js';
 import { destinationFieldSchema, destinationSchemaProperties as schemaProperties } from '../core/sql-schema.js';
 import { getJsonProperty, setJsonProperty } from '../core/json-value.js';
 import { snapshotDestinationMessage } from '../protocol/message-snapshot.js';
-import { BigQuery } from '@google-cloud/bigquery';
-import type { Dataset, Table, TableField } from '@google-cloud/bigquery';
+import type { BigQuery, Dataset, Table, TableField } from '@google-cloud/bigquery';
 import { Storage } from '@google-cloud/storage';
 import type { File, StorageOptions } from '@google-cloud/storage';
 import type { JWTInput } from 'google-auth-library';
@@ -160,7 +159,7 @@ export class BigQuerySource implements AirbyteSource {
     throwIfAborted(signal);
     try {
       const settings = parseBigQueryConfiguration(config);
-      const client = createBigQueryClient(settings);
+      const client = await createBigQueryClient(settings, signal);
       if (settings.datasetId) {
         await client.dataset(settings.datasetId, { projectId: settings.projectId }).getMetadata();
       } else {
@@ -179,7 +178,7 @@ export class BigQuerySource implements AirbyteSource {
   async discover(config: JsonObject, signal?: AbortSignal): Promise<AirbyteCatalog> {
     throwIfAborted(signal);
     const settings = parseBigQueryConfiguration(config);
-    const client = createBigQueryClient(settings);
+    const client = await createBigQueryClient(settings, signal);
     const relations = await listRelations(client, settings, signal);
     const selected = selectRelations(config, relations);
     const cursorFields = cursorFieldConfiguration(config);
@@ -214,7 +213,7 @@ export class BigQuerySource implements AirbyteSource {
   ): AsyncGenerator<AirbyteMessage> {
     throwIfAborted(signal);
     const settings = parseBigQueryConfiguration(config);
-    const client = createBigQueryClient(settings);
+    const client = await createBigQueryClient(settings, signal);
     const stateManager = new ConnectorStateManager(state ?? []);
     const cursorFields = cursorFieldConfiguration(config);
     const fetchSize = positiveInteger(config.fetch_size, 1000, 'fetch_size');
@@ -344,7 +343,7 @@ export class BigQueryDestination implements AirbyteDestination {
     throwIfAborted(signal);
     try {
       const settings = parseBigQueryConfiguration(config, true);
-      const client = createBigQueryClient(settings);
+      const client = await createBigQueryClient(settings, signal);
       const dataset = client.dataset(settings.datasetId as string, {
         projectId: settings.projectId,
         ...(settings.location === undefined ? {} : { location: settings.location }),
@@ -380,7 +379,7 @@ export class BigQueryDestination implements AirbyteDestination {
     const settings = parseBigQueryConfiguration(config, true);
     const method = loadingMethod(config);
     const batchSize = positiveInteger(config.write_batch_size, 500, 'write_batch_size');
-    const client = createBigQueryClient(settings);
+    const client = await createBigQueryClient(settings, signal);
     const dataset = await ensureDataset(client, settings, settings.datasetId as string);
     const plans = buildDestinationStreams(catalog, dataset);
     const planByKey = new Map(plans.map((plan) => [streamKey(plan.configured.stream.name, plan.configured.stream.namespace), plan]));
@@ -1613,7 +1612,9 @@ async function finishAndDeleteStage(stage: StagedFile): Promise<void> {
   await stage.file.delete({ ignoreNotFound: true }).catch(() => undefined);
 }
 
-function createBigQueryClient(settings: BigQueryConfiguration): BigQuery {
+async function createBigQueryClient(settings: BigQueryConfiguration, signal?: AbortSignal): Promise<BigQuery> {
+  const { BigQuery } = await import('@google-cloud/bigquery');
+  throwIfAborted(signal);
   return new BigQuery({
     projectId: settings.jobProjectId,
     ...(settings.credentials === undefined ? {} : { credentials: settings.credentials }),

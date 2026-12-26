@@ -7,7 +7,6 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import snowflake from 'snowflake-sdk';
 import type { Connection, ConnectionOptions, DataType, RowStatement } from 'snowflake-sdk';
 import { ConfigurationError } from '../core/errors.js';
 import { ConnectorStateManager } from '../core/state-manager.js';
@@ -1474,6 +1473,8 @@ async function connectSnowflake(
   settings: SnowflakeSettings,
   signal?: AbortSignal,
 ): Promise<SnowflakeSourceClient> {
+  throwIfAborted(signal);
+  const { default: snowflake } = await import('snowflake-sdk');
   throwIfAborted(signal);
   const connection = snowflake.createConnection(snowflakeConnectionOptions(settings));
   const abortConnection = (): void => connection.destroy(() => undefined);

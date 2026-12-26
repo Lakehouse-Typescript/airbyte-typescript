@@ -1,7 +1,7 @@
 import { DeferredCheckpointQueue } from '../core/temporary-checkpoints.js';
 import { destinationSchemaProperties as schemaProperties } from '../core/sql-schema.js';
 import { snapshotDestinationMessage } from '../protocol/message-snapshot.js';
-import { DBSQLClient } from '@databricks/sql';
+import type { DBSQLClient } from '@databricks/sql';
 import type { JsonObject, JsonValue } from '../protocol/types.js';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm, writeFile, unlink } from 'node:fs/promises';
@@ -143,10 +143,10 @@ export class DatabricksDestination implements AirbyteDestination {
     return JSON.stringify([target.catalog, target.schema, target.table]);
   }
 
-  private readonly clientFactory: () => DBSQLClient;
+  private readonly clientFactory: (() => DBSQLClient) | undefined;
 
   constructor(options: DatabricksDestinationOptions = {}) {
-    this.clientFactory = options.clientFactory ?? (() => new DBSQLClient());
+    this.clientFactory = options.clientFactory;
   }
 
   spec(): ConnectorSpecification {
@@ -379,10 +379,10 @@ function parseDatabricksConfiguration(config: JsonObject): DatabricksSettings {
 
 async function openDatabricksConnection(
   settings: DatabricksSettings,
-  clientFactory: () => DBSQLClient,
+  clientFactory: (() => DBSQLClient) | undefined,
   signal?: AbortSignal,
 ): Promise<DatabricksConnection> {
-  const client = clientFactory();
+  const client = clientFactory ? clientFactory() : new (await import('@databricks/sql')).DBSQLClient();
   let session: DatabricksSession | undefined;
   let closePromise: Promise<void> | undefined;
   const close = (): Promise<void> => {
