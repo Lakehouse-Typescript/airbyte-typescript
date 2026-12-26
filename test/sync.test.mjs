@@ -33,6 +33,9 @@ const state = (offset) => ({
     stream: { stream_descriptor: { name: 'items' }, stream_state: { offset } },
   },
 });
+const streamStatus = (stream_descriptor, status) => ({
+  type: 'TRACE', trace: { type: 'STREAM_STATUS', emitted_at: 1, stream_status: { stream_descriptor, status } },
+});
 function source(messages) {
   return {
     spec,
@@ -332,6 +335,78 @@ test('tracks source checkpoints when a transform changes record identity in plac
   assert.deepEqual(input, record(1));
 });
 
+test('an incomplete source stops at the last acknowledged checkpoint even if an observer edits the trace', async () => {
+  const saved = [];
+  const observed = [];
+  const target = destination(async function* (_config, _catalog, messages) {
+    for await (const message of messages) if (message.type === 'STATE') yield message.state;
+  });
+  const input = [record(1), state(1), record(2), streamStatus({ name: 'items', namespace: null }, 'INCOMPLETE'), state(2)];
+  await assert.rejects(runLocalSync({ ...options(source(input), target),
+    stateStore: { load: async () => undefined, save: async (states) => saved.push(states) },
+    onMessage: ({ actor, message }) => {
+      if (message.type !== 'TRACE') return;
+      observed.push([actor, message.trace.stream_status.status]);
+      message.trace.stream_status.status = 'COMPLETE';
+    },
+  }), (error) => error instanceof SyncAttemptError && /Source.*INCOMPLETE.*items/u.test(error.message)
+    && error.progress.checkpointsCommitted === 1 && error.progress.recordsCommitted === 1);
+  assert.deepEqual(observed, [['source', 'INCOMPLETE']]);
+  assert.deepEqual(saved, [[state(1).state]]);
+});
+
+test('destination INCOMPLETE uses the routed name and namespace and blocks later acknowledgements', async () => {
+  const saved = [];
+  const output = { ...stream, name: 'out_items', namespace: 'target' };
+  const destinationCatalog = { streams: [{ stream: output, sync_mode: 'full_refresh', destination_sync_mode: 'append' }] };
+  const target = destination(async function* (_config, _catalog, messages, onMessage) {
+    for await (const message of messages) {
+      if (message.type !== 'STATE') continue;
+      await onMessage(streamStatus({ name: 'out_items', namespace: 'other' }, 'INCOMPLETE'));
+      await onMessage(streamStatus(message.state.stream.stream_descriptor, 'INCOMPLETE'));
+      yield message.state;
+    }
+  });
+  await assert.rejects(runLocalSync({ ...options(source([record(1), state(1)]), target), destinationCatalog,
+    transformRecord: (record) => ({ ...record, stream: output.name, namespace: output.namespace }),
+    stateStore: { load: async () => undefined, save: async (states) => saved.push(states) },
+  }), /Destination.*INCOMPLETE.*target.*out_items/u);
+  assert.deepEqual(saved, []);
+});
+
+test('a destination cannot swallow a failed stream status and then commit or finish successfully', async () => {
+  for (const acknowledge of [true, false]) {
+    const saved = [];
+    const target = destination(async function* (_config, _catalog, messages, onMessage) {
+      for await (const _ of messages) {}
+      await onMessage(streamStatus({ name: 'items' }, 'INCOMPLETE')).catch(() => {});
+      if (acknowledge) yield state(1).state;
+    });
+    await assert.rejects(runLocalSync({
+      ...options(source(acknowledge ? [record(1), state(1)] : []), target),
+      stateStore: { load: async () => undefined, save: async (states) => saved.push(states) },
+    }), /Destination.*INCOMPLETE.*items/u);
+    assert.deepEqual(saved, []);
+  }
+});
+
+test('normal progress and an incomplete deselected namespace remain observable without failing a sync', async () => {
+  const statuses = ['STARTED', 'RUNNING', 'COMPLETE'].map((status) => streamStatus({ name: 'items' }, status));
+  statuses.push(streamStatus({ name: 'items', namespace: 'other' }, 'INCOMPLETE'));
+  const actor = { ...source(statuses), discover: () => ({ streams: [stream, { ...stream, namespace: 'other' }] }) };
+  const target = destination(async function* (_config, _catalog, messages, onMessage) {
+    for await (const _ of messages) {}
+    for (const status of statuses) await onMessage(status);
+  });
+  const observed = [];
+  const result = await runLocalSync({ ...options(actor, target),
+    catalog: { streams: [{ stream, sync_mode: 'full_refresh', destination_sync_mode: 'append' }] },
+    onMessage: ({ message }) => observed.push(message),
+  });
+  assert.equal(result.status, 'SUCCEEDED');
+  assert.deepEqual(observed, [...statuses, ...statuses]);
+});
+
 test('keeps error traces authoritative when observers modify messages', async () => {
   const trace = { type: 'TRACE', trace: { type: 'ERROR', emitted_at: 1, error: { message: 'source failed' } } };
   const target = destination(async function* (_config, _catalog, messages) { for await (const _ of messages) {} });
@@ -417,6 +492,24 @@ test('keeps acknowledged checkpoints isolated from destination observers', async
     stateStore: { load: async () => undefined, save: async (states) => saved.push(structuredClone(states)) },
   });
   assert.equal(saved[1].find((entry) => entry.stream.stream_descriptor.name === 'items').stream.stream_state.offset, 1);
+});
+
+test('checkpoint progress includes a successful save even when its observer fails', async () => {
+  const target = destination(async function* (_config, _catalog, messages) {
+    for await (const message of messages) if (message.type === 'STATE') yield message.state;
+  });
+  for (const failSave of [false, true]) {
+    const saved = [];
+    await assert.rejects(runLocalSync({ ...options(source([record(1), state(1)]), target),
+      stateStore: { load: async () => undefined, save: async (states) => {
+        if (failSave) throw new Error('save failed');
+        saved.push(states);
+      } },
+      onMessage: ({ actor }) => { if (actor === 'destination') throw new Error('observer failed'); },
+    }), (error) => error instanceof SyncAttemptError && error.message === (failSave ? 'save failed' : 'observer failed')
+      && error.progress.checkpointsCommitted === saved.length);
+    assert.deepEqual(saved, failSave ? [] : [[state(1).state]]);
+  }
 });
 
 test('accepts destination statistics on an unchanged checkpoint', async () => {

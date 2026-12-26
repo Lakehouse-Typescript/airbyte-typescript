@@ -67,7 +67,7 @@ test('cleans checkpoint storage after publication, source failure, abort, and ac
   await mkdir(temporary);
   const fixture = fileURLToPath(new URL('./fixtures/checkpoint-spill.mjs', import.meta.url));
   try {
-    for (const mode of ['success', 'source-error', 'abort', 'ack-error']) {
+    for (const mode of ['success', 'source-error', 'incomplete', 'abort', 'ack-error']) {
       await execute(process.execPath, [fixture, root, mode], {
         env: { ...process.env, TMPDIR: temporary, TMP: temporary, TEMP: temporary },
         maxBuffer: 1024 * 1024,

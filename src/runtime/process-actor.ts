@@ -327,7 +327,7 @@ export class ProcessAirbyteSource implements AirbyteSource {
       await assertExitedSuccessfully(await closed, 'read', actorSignal);
       completed = true;
     } finally {
-      if (!completed) stopProcess(child);
+      if (!completed) stopReadingProcess(child);
       if (!completed && closed) await closed;
       await removeTemporaryDirectory(directory);
     }
@@ -567,7 +567,7 @@ export class ProcessAirbyteDestination implements AirbyteDestination {
       if (!completed) {
         pumpController.abort(new ProtocolError('Destination stopped before the source finished'));
         dataChannel.abort?.();
-        stopProcess(child);
+        stopReadingProcess(child);
       }
       await sourcePump?.catch(() => undefined);
       if (!sourceExhausted) releaseIterator(sourceIterator);
@@ -652,7 +652,7 @@ export class ProcessAirbyteDestination implements AirbyteDestination {
     } finally {
       if (!completed) {
         inputController.abort(new ProtocolError('Destination stopped before the source finished'));
-        stopProcess(child);
+        stopReadingProcess(child);
       }
       await writer?.catch(() => undefined);
       if (!completed && closed) await closed;
@@ -710,7 +710,7 @@ async function collectProcessMessages(
     if (signal?.aborted) throw abortReason(signal);
     throw error;
   } finally {
-    if (!completed) stopProcess(child);
+    if (!completed) stopReadingProcess(child);
     await closed;
   }
 }
@@ -915,6 +915,12 @@ async function writeJson(directory: string, filename: string, value: unknown): P
   const path = join(directory, filename);
   await writeFile(path, `${JSON.stringify(value)}\n`, { encoding: 'utf8', mode: 0o600 });
   return path;
+}
+
+function stopReadingProcess(child: ChildProcessWithoutNullStreams | undefined): void {
+  stopProcess(child);
+  // The JSONL reader leaves its input open. Unread stdout can prevent 'close' even after the child exits.
+  child?.stdout.destroy();
 }
 
 function stopProcess(child: ChildProcessWithoutNullStreams | undefined): void {

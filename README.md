@@ -176,6 +176,7 @@ Connector messages also require JSON-compatible values throughout. The runtime r
 - Validate Airbyte message envelopes, configured catalogs, and connector setup results against the bundled protocol schema, including documented null semantics and one-payload-per-envelope rules.
 - Keep destination records aligned with configured JSON schemas across nested objects, arrays, references, and schema-defined dynamic properties.
 - Execute local source-to-destination syncs with configuration validation and ordered state acknowledgements.
+- Stop a sync when either connector reports `INCOMPLETE` for a selected stream. Earlier acknowledged checkpoints remain available for retry. Status updates for deselected streams are still visible to observers.
 - Transfer records over a shared Unix socket using Protobuf when available, with JSONL fallback when both connectors advertise a compatible data channel.
 - Stage file references in a shared per-sync directory for process and Docker connectors.
 - Run stream refreshes with remove-records or retain-records behavior.

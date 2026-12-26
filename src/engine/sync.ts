@@ -30,6 +30,7 @@ import type {
   AirbyteRecordMessage,
   AirbyteSource,
   AirbyteStateMessage,
+  AirbyteTraceEnvelope,
   AirbyteTraceMessage,
   AirbyteSyncMode,
   ConfiguredAirbyteCatalog,
@@ -261,7 +262,7 @@ function validateDestinationRouting(
   destination: ConfiguredAirbyteCatalog,
   specification: ConnectorSpecification,
   hasTransform: boolean,
-): Map<string, StreamDescriptor> {
+): { routes: Map<string, StreamDescriptor>; targets: Set<string> } {
   if (source.streams.length !== destination.streams.length) {
     throw new ConfigurationError('Destination catalog must correspond to the source catalog in stream order');
   }
@@ -297,7 +298,7 @@ function validateDestinationRouting(
       ...(target.stream.namespace === undefined ? {} : { namespace: target.stream.namespace }),
     });
   }
-  return routes;
+  return { routes, targets };
 }
 
 function routeCheckpointToDestination(
@@ -682,12 +683,14 @@ async function runLocalSyncWithLock(options: SyncOptions): Promise<SyncResult> {
   assertConfiguredAirbyteCatalog(configuredCatalog, 'Sync catalog');
   assertConfiguredAirbyteCatalog(destinationCatalog, 'Destination catalog');
   validateConfiguredCatalog(configuredCatalog, discovered.streams, destinationSpecification);
-  const destinationRoutes = options.destinationCatalog === undefined ? undefined : validateDestinationRouting(
+  const routing = options.destinationCatalog === undefined ? undefined : validateDestinationRouting(
     configuredCatalog, destinationCatalog, destinationSpecification, options.transformRecord !== undefined,
   );
+  const destinationRoutes = routing?.routes;
   const selectedStreams = new Set(configuredCatalog.streams.map((stream) => (
     streamKey(stream.stream.name, stream.stream.namespace)
   )));
+  const destinationStreams = routing?.targets ?? selectedStreams;
   const discoveredStreams = new Set(discovered.streams.map((stream) => streamKey(stream.name, stream.namespace)));
 
   const initialState = await options.stateStore?.load();
@@ -753,19 +756,35 @@ async function runLocalSyncWithLock(options: SyncOptions): Promise<SyncResult> {
   let sourceConfiguration = structuredClone(options.sourceConfig);
   let destinationConfiguration = structuredClone(options.destinationConfig);
   let syncCompleted = false;
+  let traceFailure: SyncError | undefined;
+
+  const observeTrace = async (actor: 'source' | 'destination', message: AirbyteTraceEnvelope): Promise<void> => {
+    // A connector may catch a callback rejection. Never accept another acknowledgement after a fatal trace.
+    traceFailure ??= actor === 'source'
+      ? traceSyncError('Source', message.trace, selectedStreams)
+      : traceSyncError('Destination', message.trace, destinationStreams);
+    await options.onMessage?.({ actor, message: structuredClone(message) });
+    if (traceFailure) throw traceFailure;
+  };
 
   const sourceMessages = async function* (): AsyncGenerator<AirbyteMessage> {
     const messages = await options.source.read(
       sourceConfiguration,
       configuredCatalog,
-      sourceState.length > 0 ? sourceState : undefined,
+      // A source may advance nested cursors in place before the destination acknowledges them.
+      sourceState.length > 0 ? structuredClone(sourceState) : undefined,
       syncSignal,
       dataChannel,
       fileTransfer,
     );
     for await (const incoming of messages) {
+      if (traceFailure) throw traceFailure;
       throwIfAborted(syncSignal);
       assertAirbyteMessage(incoming, 'Source');
+      if (incoming.type === 'TRACE') {
+        await observeTrace('source', incoming);
+        continue;
+      }
       // Sources may reuse message objects while destinations buffer earlier records.
       const message = structuredClone(incoming);
       const sourceCheckpoint = message.type === 'STATE' ? message.state : undefined;
@@ -779,9 +798,6 @@ async function runLocalSyncWithLock(options: SyncOptions): Promise<SyncResult> {
         actor: 'source',
         message: structuredClone(message),
       });
-      if (message.type === 'TRACE' && message.trace.type === 'ERROR') {
-        throw traceSyncError('Source', message.trace);
-      }
       if (message.type === 'RECORD') {
         if (!selectedStreams.has(streamKey(message.record.stream, message.record.namespace))) continue;
         const sourceStream = message.record.stream;
@@ -863,7 +879,7 @@ async function runLocalSyncWithLock(options: SyncOptions): Promise<SyncResult> {
             configuration: sourceConfiguration,
           }));
         }
-      } else if (message.type !== 'LOG' && message.type !== 'TRACE') {
+      } else if (message.type !== 'LOG') {
         throw new SyncError(`Source emitted ${message.type} during read`);
       }
     }
@@ -897,11 +913,9 @@ async function runLocalSyncWithLock(options: SyncOptions): Promise<SyncResult> {
           }
           return;
         }
-        if (message.type === 'LOG' || message.type === 'TRACE') {
+        if (message.type === 'TRACE') return observeTrace('destination', message);
+        if (message.type === 'LOG') {
           await options.onMessage?.({ actor: 'destination', message: structuredClone(message) });
-          if (message.type === 'TRACE' && message.trace.type === 'ERROR') {
-            throw traceSyncError('Destination', message.trace);
-          }
           return;
         }
         throw new SyncError(`Destination emitted ${message.type} during write`);
@@ -912,6 +926,7 @@ async function runLocalSyncWithLock(options: SyncOptions): Promise<SyncResult> {
     );
 
     for await (const acknowledgement of acknowledgements) {
+      if (traceFailure) throw traceFailure;
       const state = structuredClone(acknowledgement);
       assertAirbyteMessage({ type: 'STATE', state }, 'Destination state acknowledgement');
       const scope = stateScope(state);
@@ -941,12 +956,13 @@ async function runLocalSyncWithLock(options: SyncOptions): Promise<SyncResult> {
       );
       await options.stateStore?.save(structuredClone(updatedStates));
       committedStates = updatedStates;
-      await options.onMessage?.({ actor: 'destination', message: { type: 'STATE', state: structuredClone(state) } });
+      checkpointsCommitted += 1;
       pendingStates.delete(checkpoint);
       nextDestinationStateSequence.set(scope, sequence + 1);
-      checkpointsCommitted += 1;
+      await options.onMessage?.({ actor: 'destination', message: { type: 'STATE', state: structuredClone(state) } });
     }
 
+    if (traceFailure) throw traceFailure;
     throwIfAborted(options.signal);
     if (!sourceCompleted) throw new SyncError('Destination finished before consuming the complete source stream');
     if (checkpointsCommitted !== sourceCheckpointCount) {
@@ -1180,7 +1196,19 @@ function snapshotCheckpointRecords(
   return count;
 }
 
-function traceSyncError(actor: 'Source' | 'Destination', trace: AirbyteTraceMessage): SyncError {
+function traceSyncError(
+  actor: 'Source' | 'Destination',
+  trace: AirbyteTraceMessage,
+  selectedStreams: ReadonlySet<string>,
+): SyncError | undefined {
+  if (trace.type === 'STREAM_STATUS' && trace.stream_status?.status === 'INCOMPLETE') {
+    const { name, namespace } = trace.stream_status.stream_descriptor;
+    if (selectedStreams.has(streamKey(name, namespace))) {
+      const stream = namespace == null ? name : `${namespace}.${name}`;
+      return new SyncError(`${actor} reported INCOMPLETE for stream ${stream}`);
+    }
+  }
+  if (trace.type !== 'ERROR') return undefined;
   const message = typeof trace.error?.message === 'string' ? trace.error.message : undefined;
   return new SyncError(
     `${actor} emitted an error trace${message ? `: ${message}` : ''}`,

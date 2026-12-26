@@ -20,6 +20,42 @@ const destination = { spec, check, async *write(_config, _catalog, messages) {
   for await (const message of messages) if (message.type === 'STATE') yield message.state;
 } };
 
+test('mutating a resume cursor cannot commit it with another stream or skip records on retry', async () => {
+  let saved = [perStream('sales', 1), perStream('finance', 2)];
+  const source = { spec, check, discover: () => ({ streams }), async *read(_config, _catalog, states) {
+    states[0].stream.stream_state.offset = 1000;
+    yield { type: 'STATE', state: perStream('finance', 3) };
+    throw new Error('interrupted');
+  } };
+  const options = { source, destination, sourceConfig: {}, destinationConfig: {},
+    stateStore: { load: async () => saved, save: async (states) => { saved = states; } } };
+  await assert.rejects(runLocalSync(options), /interrupted/u);
+  assert.deepEqual(saved, [perStream('sales', 1), perStream('finance', 3)]);
+  await runLocalSync({ ...options, attemptNumber: 2, source: { ...source,
+    async *read(_config, _catalog, states) {
+      assert.deepEqual(states, [perStream('sales', 1), perStream('finance', 3)]);
+    },
+  } });
+});
+
+for (const kind of ['GLOBAL', 'LEGACY']) {
+  test(`advancing a ${kind} cursor in place still protects deselected streams`, async () => {
+    let saved = [kind === 'GLOBAL'
+      ? { type: kind, global: { shared_state: { offset: 1 }, stream_states: [] } }
+      : { type: kind, data: { offset: 1 } }];
+    const source = { spec, check, discover: () => ({ streams }), async *read(_config, _catalog, [state]) {
+      const cursor = kind === 'GLOBAL' ? state.global.shared_state : state.data;
+      cursor.offset += 1;
+      yield { type: 'STATE', state };
+    } };
+    const options = { source, destination, sourceConfig: {}, destinationConfig: {},
+      stateStore: { load: async () => saved, save: async (states) => { saved = states; } } };
+    await runLocalSync({ ...options, catalog: configured(['sales']) });
+    await assert.rejects(runLocalSync({ ...options, catalog: configured(['sales', 'finance']) }),
+      /reselected stream shares a cursor/u);
+  });
+}
+
 for (const kind of ['STREAM', 'GLOBAL']) {
   test(`deselected ${kind} checkpoints are retained and withheld until reselected`, async () => {
     const global = (states) => ({ type: 'GLOBAL', global: { shared_state: { token: 'shared' }, stream_states: states } });

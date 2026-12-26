@@ -27,6 +27,10 @@ const source = {
     }
     assert.equal(readdirSync(process.env.TMPDIR).filter((name) => name.startsWith('airbyte-values-')).length, 2);
     if (mode === 'source-error') throw new Error('source failed');
+    if (mode === 'incomplete') {
+      yield { type: 'TRACE', trace: { type: 'STREAM_STATUS', emitted_at: 2,
+        stream_status: { stream_descriptor: { name: 'items' }, status: 'INCOMPLETE' } } };
+    }
     if (mode === 'abort') controller.abort(new Error('sync aborted'));
   },
 };
@@ -47,6 +51,8 @@ if (mode === 'success') {
   assert.equal(JSON.parse((await readFile(output, 'utf8')).trim()).data.id, 1);
 } else {
   await assert.rejects(operation, mode === 'source-error' ? /source failed/u
+    : mode === 'incomplete' ? /Source.*INCOMPLETE.*items/u
     : mode === 'abort' ? /sync aborted/u : /acknowledgement observer failed/u);
+  assert.deepEqual(acknowledged, []);
   if (mode !== 'ack-error') assert.equal(await readFile(output, 'utf8'), previous);
 }

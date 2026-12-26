@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { SyncError } from '../dist/core/errors.js';
+import { runLocalSync } from '../dist/engine/sync.js';
 import { ProcessAirbyteDestination, ProcessAirbyteSource } from '../dist/runtime/process-actor.js';
 
 const replies = {
@@ -41,3 +43,28 @@ test('non-error traces do not prevent a successful check', async () => {
   assert.deepEqual(await actor.check({}), replies.check.connectionStatus);
   assert.deepEqual(observed, [replies.check, estimate]);
 });
+
+for (const actor of ['source', 'destination']) {
+  test(`an incomplete ${actor} process shuts down with unread output`, { timeout: 5000 }, async () => {
+    const trace = { type: 'TRACE', trace: { type: 'STREAM_STATUS', emitted_at: 1,
+      stream_status: { stream_descriptor: { name: 'items' }, status: 'INCOMPLETE' } } };
+    // Leave a second chunk behind the trace while the observer is busy.
+    const script = `console.log(${JSON.stringify(JSON.stringify(trace))}); console.log('x'.repeat(96 * 1024))`;
+    const child = { command: process.execPath, args: ['-e', script, '--'] };
+    const spec = () => replies.spec.spec;
+    const check = () => replies.check.connectionStatus;
+    const discover = () => ({ streams: [{ name: 'items', json_schema: { type: 'object' },
+      supported_sync_modes: ['full_refresh'] }] });
+    const source = actor === 'source'
+      ? Object.assign(new ProcessAirbyteSource(child), { spec, check, discover })
+      : { spec, check, discover, async *read() {} };
+    const destination = actor === 'destination'
+      ? Object.assign(new ProcessAirbyteDestination(child), { spec, check })
+      : { spec, check, async *write(_config, _catalog, messages) { for await (const _ of messages) {} } };
+    const observed = [];
+    await assert.rejects(runLocalSync({ source, destination, sourceConfig: {}, destinationConfig: {},
+      onMessage: async (event) => { await delay(80); observed.push(event); },
+    }), /INCOMPLETE.*items/u);
+    assert.deepEqual(observed, [{ actor, message: trace }]);
+  });
+}
