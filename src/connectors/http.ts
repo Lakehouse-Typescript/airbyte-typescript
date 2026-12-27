@@ -2802,10 +2802,8 @@ export class HttpStream {
           ...(nextPageToken === undefined ? {} : { nextPageToken }),
           ...(signal === undefined ? {} : { signal }),
         };
-        const pageRecords: JsonObject[] = [];
         const paginationRecords: JsonObject[] = [];
         const mergedRecords = new Map<string, JsonObject>();
-        const unmergedRecords: JsonObject[] = [];
         let ignoredResponse = false;
         let response: Response | undefined;
         let body: unknown;
@@ -3018,20 +3016,20 @@ export class HttpStream {
               paginationBody = parseResult.paginationBody;
             }
             if (!mergeQueryChunks) {
-              paginationRecords.push(...records);
               for (const record of records) {
                 throwIfAborted(signal);
+                paginationRecords.push(record);
                 yield* emitProcessedRecord(record);
               }
             }
           }
           pageRecordCount += chunkPageRecordCount;
           if (chunkContext.stopPagination === true) context.stopPagination = true;
+          if (mergeKeyFields === undefined) continue;
           for (const record of records) {
-            if (mergeKeyFields === undefined) continue;
             const mergeKey = httpQueryMergeKey(record, mergeKeyFields);
             if (mergeKey === undefined) {
-              unmergedRecords.push(record);
+              paginationRecords.push(record);
               yield* emitProcessedRecord(record);
               continue;
             }
@@ -3176,12 +3174,10 @@ export class HttpStream {
         }
         if (ignoredResponse || response === undefined) break;
         if (mergeQueryChunks) {
-          pageRecords.push(...unmergedRecords, ...mergedRecords.values());
-          pageRecordCount = pageRecords.length;
-        }
-        if (mergeQueryChunks) {
+          pageRecordCount = paginationRecords.length + mergedRecords.size;
           for (const record of mergedRecords.values()) {
             throwIfAborted(signal);
+            paginationRecords.push(record);
             yield* emitProcessedRecord(record);
           }
         }
@@ -3197,12 +3193,11 @@ export class HttpStream {
             ? { stopPagination: true }
             : {}),
         };
-        const paginationRecordsForPage = mergeQueryChunks ? pageRecords : paginationRecords;
         const recordLimitReached = this.options.paginationReset?.numberOfRecords !== undefined
           && passRecordCount >= this.options.paginationReset.numberOfRecords;
         const pageToken = pageContext.stopPagination || recordLimitReached ? undefined : await (this.options.nextPageToken
-          ? await this.options.nextPageToken(paginationBody, response, pageContext, paginationRecordsForPage)
-          : this.options.pagination?.nextPageToken(paginationBody, response, pageContext, paginationRecordsForPage));
+          ? await this.options.nextPageToken(paginationBody, response, pageContext, paginationRecords)
+          : this.options.pagination?.nextPageToken(paginationBody, response, pageContext, paginationRecords));
         pageSizeReducer?.onSuccessfulPage();
         if (recordLimitReached) {
           resetPaginationPass();

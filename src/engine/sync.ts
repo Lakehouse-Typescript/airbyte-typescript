@@ -1150,7 +1150,8 @@ async function createSocketDataChannel(
   parentSignal: AbortSignal | undefined,
   socketCount: number | undefined,
 ): Promise<AirbyteDataChannelConfig> {
-  const directory = await mkdtemp(join(tmpdir(), 'airbyte-ts-socket-'));
+  // Unix socket limits apply to the full path, including the caller's temporary directory.
+  const directory = await mkdtemp(join(tmpdir(), 'ab-'));
   const controller = new AbortController();
   const forwardAbort = () => controller.abort(parentSignal?.reason);
   if (parentSignal?.aborted) forwardAbort();
@@ -1160,7 +1161,7 @@ async function createSocketDataChannel(
     format,
     directory,
     socketPaths: Array.from({ length: socketCount ?? 1 }, (_, index) => (
-      join(directory, `airbyte_socket_${index + 1}.sock`)
+      join(directory, `${index + 1}.sock`)
     )),
     signal: controller.signal,
     abort: () => controller.abort(new SyncError('Socket data channel was stopped')),

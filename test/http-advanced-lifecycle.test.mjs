@@ -43,6 +43,21 @@ test('recursive partitions emit children first and stop at the configured depth'
   ]) assert.throws(() => new HttpStream({ ...options, recursivePartition }), /Recursive HTTP partitions/u);
 });
 
+test('pagination keeps raw page order when records expand or disappear', async () => {
+  const seen = [];
+  const stream = new HttpStream({ ...options,
+    processCustomRecord: ({ id }) => id === 2 ? [] : [{ id }, { id: id * 10 }],
+    nextPageToken(_body, _response, context, records) {
+      seen.push([context.pageRecordCount, records.map(({ id }) => id)]);
+      return context.pageNumber === 0 ? { page: 1 } : undefined;
+    },
+  });
+  const pages = [[{ id: 1 }, { id: 2 }], [{ id: 3 }]];
+  const output = await results(stream, async () => Response.json(pages.shift()));
+  assert.deepEqual(output.filter((result) => result.record).map(({ record }) => record.id), [1, 10, 3, 30]);
+  assert.deepEqual(seen, [[2, [1, 2]], [1, [3]]]);
+});
+
 test('streamed responses track pagination independently of transformed records', async () => {
   const seen = [];
   const stream = new HttpStream({ ...options,

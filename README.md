@@ -54,6 +54,14 @@ npx airbyte sync \
   --state .airbyte-state.json
 ```
 
+The command checks both connectors, discovers the source catalog, configures each stream for full refresh and overwrite, transfers records, and persists destination-confirmed checkpoints. Open `output.jsonl` to see two records with `user01` and `user02` in their `data` fields.
+
+Run the same command again. The output still contains two records because this
+example uses overwrite mode. For an append workflow, follow
+[Resume local file syncs](#resume-local-file-syncs).
+
+### Checkpoints and concurrent writers
+
 Checkpoint files contain Airbyte state objects or `STATE` envelopes, one JSON value per line. A file can hold multiple stream states or successive states of the same type. Resuming uses the latest state for each stream or the latest GLOBAL or LEGACY snapshot. The runtime reports the file path and line for invalid messages and checks that saved states use one state type before starting the sync.
 
 Local syncs reserve the state file for the duration of a run using a neighboring `.airbyte-lock.sqlite` file. A second sync using the same state file reports that it is already in use. The operating system releases the lock when the process exits, and the lock file can remain in place for future runs. Use a filesystem with SQLite locking support.
@@ -63,8 +71,6 @@ If releasing a state lock needs attention after a sync, the runtime emits a warn
 CSV and JSONL destinations coordinate writers through a neighboring `.airbyte-output-lock.sqlite` file. Writers wait for the current writer to finish and can be cancelled while waiting. Use one output path or symlinks to that path for writers sharing a file. The lock file can remain in place for future runs.
 
 When appending, the destinations add a missing record separator after a complete final record. If the output contains an incomplete record, repair the file before resuming. CSV append reads the existing file to validate its record boundaries.
-
-The command checks both connectors, discovers the source catalog, configures each stream for full refresh and overwrite, transfers records, and persists destination-confirmed checkpoints. Open `output.jsonl` to see two records with `user01` and `user02` in their `data` fields.
 
 The CLI validates options before opening configuration or destination files. Use each option once and provide the catalog with `--catalog` when selecting a configured sync mode.
 

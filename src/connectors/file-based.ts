@@ -2657,7 +2657,8 @@ async function* readFixedWidthRecords(
 }
 
 function inferFixedWidthColspecs(lines: string[], file: string): Array<[number, number]> {
-  const width = Math.max(...lines.map((line) => line.length), 0);
+  let width = 0;
+  for (const line of lines) width = Math.max(width, line.length);
   const occupied = new Uint8Array(width);
   for (const line of lines) {
     for (let index = 0; index < line.length; index += 1) {

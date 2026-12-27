@@ -4096,9 +4096,9 @@ function compileHttpDecoder(
             if (isJsonItemsResponse(decoded)) {
               containsJsonItemsResponse = true;
               decodedBodies.push(decoded.body);
-              records.push(...decoded.items);
+              for (const item of decoded.items) records.push(item);
             } else if (Array.isArray(decoded)) {
-              records.push(...decoded);
+              for (const item of decoded) records.push(item);
             } else if (decoded !== undefined && decoded !== null) {
               records.push(decoded);
             }
