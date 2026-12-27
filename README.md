@@ -3488,6 +3488,15 @@ file_uploader:
 
 `JsonFileSchemaLoader` reads stream schemas from JSON files in the connector directory. Set `file_path` relative to the manifest file; `loadDeclarativeSource` uses the manifest directory, and in-memory manifests can provide a `baseDirectory`.
 
+## Resource cleanup
+
+Use `await using` with `SyncJobRunner` and `PostgresControlPlaneStore` to call `close()`
+on scope exit. Use `using` with `SqliteControlPlaneStore` to call `close()` on scope
+exit.
+
+Declare the store first and the job runner second so the runner finishes releasing its
+jobs before the database closes.
+
 ## Development
 
 ```sh

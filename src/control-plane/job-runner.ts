@@ -209,6 +209,11 @@ export class SyncJobRunner {
     return lines.join('\n') + '\n';
   }
 
+  /** Calls `close()` at the end of an `await using` scope. */
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close();
+  }
+
   close(): Promise<void> {
     if (!this.closing) {
       this.accepting = false;

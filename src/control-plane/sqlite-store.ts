@@ -507,6 +507,11 @@ export class SqliteControlPlaneStore implements ControlPlaneSyncRepository, Cont
     this.reconcileMappingRefreshScheduleStatus();
   }
 
+  /** Calls `close()` at the end of a `using` scope. */
+  [Symbol.dispose](): void {
+    this.close();
+  }
+
   close(): void {
     this.database.close();
   }
