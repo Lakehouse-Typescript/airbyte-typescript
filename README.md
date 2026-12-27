@@ -7,15 +7,17 @@ Syncs accept Airbyte Protocol versions from `0.0.0` through `0.19.0`. Connectors
 Node.js 22.15.0+ · [`npm install airbyte-typescript`][lh-pkg] ·
 [Ecosystem][lh-hub]
 
-[Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/FEATURES.md) · [Development](#development) · [License](LICENSE)
+[Quick start](#quick-start) · [Sync CSV files](#sync-csv-files) · [Resume local file syncs](#resume-local-file-syncs) · [Features](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/FEATURES.md) · [Development](#development) · [License](LICENSE)
 
 ## Quick start
 
 The installed command is `airbyte`. Its aliases are `airbyte-ts` and `airbyte-typescript`.
 
-Use Node.js 22.15 or newer with npm.
+Use Node.js 22.15 or newer with npm. Start in a fresh directory so you can
+compare the first run with a [resumed sync](#recovering-an-incremental-file-sync).
+Keep the source, destination and checkpoint in separate files.
 
-Create a newline-delimited JSON input file at `input.jsonl`:
+Create a newline-delimited JSON input file at `input.jsonl`.
 
 ```jsonl
 {"id":1,"name":"user01"}
@@ -75,7 +77,7 @@ JS
 
 ### Checkpoints and concurrent writers
 
-Checkpoint files contain Airbyte state objects or `STATE` envelopes, one JSON value per line. A file can hold multiple stream states or successive states of the same type. Resuming uses the latest state for each stream or the latest GLOBAL or LEGACY snapshot. The runtime reports the file path and line for invalid messages and checks that saved states use one state type before starting the sync.
+Keep one state type per checkpoint file. Each line holds an Airbyte state object or a `STATE` envelope. For `STREAM` checkpoints, the runtime resumes each stream from its latest entry. For `GLOBAL` or `LEGACY` checkpoints, it uses the latest snapshot. The runtime checks the state type before starting the sync and reports the file path and line of any message that needs correction.
 
 Local syncs reserve the state file for the duration of a run using a neighboring `.airbyte-lock.sqlite` file. A second sync using the same state file reports that it is already in use. The operating system releases the lock when the process exits, and the lock file can remain in place for future runs. Use a filesystem with SQLite locking support.
 
@@ -83,7 +85,7 @@ If releasing a state lock needs attention after a sync, the runtime emits a warn
 
 CSV and JSONL destinations coordinate writers through a neighboring `.airbyte-output-lock.sqlite` file. Writers wait for the current writer to finish and can be cancelled while waiting. Use one output path or symlinks to that path for writers sharing a file. The lock file can remain in place for future runs.
 
-When appending, the destinations add a missing record separator after a complete final record. If the output contains an incomplete record, repair the file before resuming. CSV append reads the existing file to validate its record boundaries.
+CSV and JSONL append add a separator after a complete final record when needed. CSV append reads the existing file to check record boundaries. If a write stopped partway through a record, repair that record before resuming.
 
 The CLI validates options before opening configuration or destination files. Use each option once and provide the catalog with `--catalog` when selecting a configured sync mode.
 
@@ -100,7 +102,7 @@ Protocol JSONL, state files, actor and CLI configuration files, file-based JSON 
 
 HTTP JSON readers validate UTF-8 before parsing records. Declarative JSON decoders also validate the configured character encoding when reading streamed items.
 
-Connector messages also require JSON-compatible values throughout. The runtime reports the field containing a non-finite number, undefined value, circular reference, or other value that JSON cannot preserve.
+Use JSON-compatible values throughout each connector message. For non-finite numbers, `undefined`, circular references and other serialization errors, the runtime identifies the exact field to update.
 
 <details>
 <summary>Contents</summary>
@@ -294,9 +296,12 @@ Use separate local files for the source, destination, and CLI checkpoint. CSV an
 
 ### Recovering an incremental file sync
 
-For a single stream in incremental append mode, the CSV and JSONL destinations stage records until the next checkpoint or successful end of input. A read error discards the unfinished batch. Complete or remove the malformed final record, then rerun with the same input, destination and state paths. The reader verifies the saved prefix and resumes at the first uncommitted record.
+For a single stream in incremental append mode, the CSV and JSONL destinations stage each batch until the next checkpoint or successful end of input. A read error discards the staged batch. Choose the recovery path based on which part of the file changed.
 
-Airbyte provides [at-least-once delivery](https://docs.airbyte.com/platform/using-airbyte/core-concepts/sync-modes/incremental-append). A crash after the output is durable but before state is saved can replay records. If the saved prefix changed or an older checkpoint includes a damaged tail, keep the original files for reconciliation. Rebuild with a fresh destination and a fresh state file, then verify the result before switching over.
+- **A partial record follows the checkpoint.** Complete or remove the partial record, then rerun with the same input, destination and state paths. The reader verifies the saved prefix and resumes at the first uncommitted record.
+- **The checkpoint covers edited bytes or a damaged tail.** Keep the original files for reconciliation. Rebuild with a fresh destination and state file, then verify the result before switching over.
+
+Airbyte provides [at-least-once delivery](https://docs.airbyte.com/platform/using-airbyte/core-concepts/sync-modes/incremental-append). If the process stops between writing durable output and saving state, the next run can replay records. Check the destination for repeats when reconciling that batch.
 
 `csv-source.json`:
 
@@ -464,12 +469,13 @@ The spreadsheet needs capacity for the staging worksheets during an overwrite. A
 
 ## Resume local file syncs
 
-Import `JsonlFileSource` and `JsonlFileDestination` from `airbyte-typescript/connectors/jsonl-file`,
+For a TypeScript sync, import `JsonlFileSource` and `JsonlFileDestination` from `airbyte-typescript/connectors/jsonl-file`,
 `runLocalSync` from `airbyte-typescript/engine` and `FileStateStore` from
 `airbyte-typescript/state`. For incremental append, use the same state file
 on each run. The destination confirms a checkpoint after it writes the batch.
-After repairing a partial line, rerun with the saved state to resume from
-the confirmed prefix.
+Append complete records to the input before the next run. For repairs, follow
+[the recovery steps](#recovering-an-incremental-file-sync) to choose between
+resuming from the confirmed prefix and rebuilding into a fresh destination.
 
 ## Google Pub/Sub destination
 
@@ -594,7 +600,7 @@ Use `delivery_method.delivery_type: "use_file_transfer"` to copy raw files while
 
 Permission syncs check each listed file for inherited access changes. Anyone links set `publicly_accessible`; domain grants reference `domain:<name>` groups populated from directory users with matching primary email domains. Permission records use the time the ACL change was observed as their cursor.
 
-When a previously exported file leaves the selected listing, the next permission sync emits an empty ACL for its ID. Drive listings are checked for incomplete searches before this reconciliation.
+When a previously exported file leaves the selected listing, the next permission sync emits an empty ACL for its ID. The connector checks that Drive returned a complete listing before reconciling permissions.
 
 Drive downloads verify available version metadata after streaming. Version-aware checkpoints read existing files once to establish their version fingerprints.
 
@@ -801,7 +807,7 @@ The reader validates saved file histories before syncing. Reset the stream to st
 
 URLs containing query parameters use a SHA-256 fragment in file metadata and history, keeping query values private while distinguishing files. A changed signed URL is read as a new file. Google Drive uses the file ID for its stable file URL.
 
-Files without a reliable modification time or version are read on each sync. This also applies to HTTPS files with only a weak ETag. Append destinations can receive those records again. Readers can set `versionReliable: false` when a version value is derived from metadata that cannot identify content changes.
+For incremental HTTPS reads, provide a strong ETag or a reliable `Last-Modified` timestamp. With a weak ETag, the reader uses `Last-Modified` when available. The reader fetches files with uncertain versions on every sync, so append destinations can receive those records again. Custom readers can set `versionReliable: false` when metadata is an unreliable indicator of content changes.
 
 When upgrading from a checkpoint with a time watermark, untracked files are read once and added to the file history. Files that leave the listing are removed from the history and are read again if they return.
 
@@ -847,7 +853,7 @@ Set `delivery_method.delivery_type` to `use_file_transfer` to copy each matched 
 }
 ```
 
-Compressed files use the same parser as their uncompressed format. For example, CSV streams match `.csv.gz` and `.csv.zip` files automatically. Set `reader_options.compression` to `none`, `gzip`, or `zip` to override suffix inference. ZIP archives use the first regular file by default; set `reader_options.zip_member` to select an exact archive path. Add an explicit `globs` pattern for archives whose filenames do not include the format extension, such as `**/*.zip`. Set `reader_options.max_uncompressed_size_bytes` to cap decompressed data; the default has no size cap.
+Compressed files use the same parser as their uncompressed format. For example, CSV streams match `.csv.gz` and `.csv.zip` files automatically. Set `reader_options.compression` to `none`, `gzip`, or `zip` to override suffix inference. ZIP archives use the first regular file by default; set `reader_options.zip_member` to select an exact archive path. Add an explicit `globs` pattern such as `**/*.zip` when the archive and its contents use different extensions. Set `reader_options.max_uncompressed_size_bytes` to cap decompressed data. The default permits unlimited decompressed size.
 
 ```json
 {
@@ -994,7 +1000,7 @@ import { S3Destination } from 'airbyte-typescript';
 export const destination = new S3Destination();
 ```
 
-The destination uses the AWS SDK credential chain by default, including environment credentials, shared profiles, and workload roles. Set `authentication.type` to `access_key` for static or temporary credentials. A custom S3-compatible endpoint and `force_path_style` are also available. CSV and JSON Lines support gzip or no compression; Avro supports deflate, bzip2, xz, Zstandard, Snappy, or no compression; Parquet supports uncompressed, Snappy, gzip, Brotli, LZO, LZ4, raw LZ4, and Zstandard. CSV and JSON Lines use gzip by default, Avro uses deflate, and Parquet is uncompressed by default.
+The destination uses the AWS SDK credential chain by default, including environment credentials, shared profiles, and workload roles. Set `authentication.type` to `access_key` for static or temporary credentials. A custom S3-compatible endpoint and `force_path_style` are also available. All formats support uncompressed output. CSV and JSON Lines also support gzip. Avro supports deflate, bzip2, xz, Zstandard and Snappy. Parquet supports Snappy, gzip, Brotli, LZO, LZ4, raw LZ4 and Zstandard. CSV and JSON Lines use gzip by default, Avro uses deflate, and Parquet is uncompressed by default.
 
 When a source emits file references, S3 stores each staged binary under its stream path and sync UUID, followed by the source-relative file path. The selected file metadata is written through the configured record format.
 
@@ -1413,7 +1419,7 @@ Set `destination_path` to a MotherDuck URI such as `md:analytics` to write to a 
 
 ## Sync DynamoDB tables
 
-The built-in DynamoDB source discovers tables and samples items to infer nested schemas. It reads paginated full-refresh scans and supports cursor-based incremental scans when a stream selects one top-level string or number cursor field. Attributes absent from an item appear as null. Missing and NULL cursor attributes are included in each incremental scan and do not advance the cursor. Each scan includes the saved cursor boundary, and a change in the cursor's DynamoDB type is reported for correction. Scan checkpoints preserve the DynamoDB continuation key, and the cursor advances after the full table scan completes. The stream's source-defined primary key is the table's partition key. DynamoDB numbers are emitted as strings with Airbyte integer or number types to preserve precision. Authentication uses configured AWS access keys, with optional session tokens and STS role assumption. Set `endpoint` to connect to DynamoDB Local, a VPC endpoint, or another DynamoDB-compatible endpoint.
+The built-in DynamoDB source discovers tables and samples items to infer nested schemas. It reads paginated full-refresh scans and supports cursor-based incremental scans when a stream selects one top-level string or number cursor field. Attributes absent from an item appear as null. Each incremental scan includes records with absent or NULL cursor attributes and leaves the cursor unchanged for those records. Each scan includes the saved cursor boundary, and a change in the cursor's DynamoDB type is reported for correction. Scan checkpoints preserve the DynamoDB continuation key, and the cursor advances after the full table scan completes. The stream's source-defined primary key is the table's partition key. DynamoDB numbers are emitted as strings with Airbyte integer or number types to preserve precision. Authentication uses configured AWS access keys, with optional session tokens and STS role assumption. Set `endpoint` to connect to DynamoDB Local, a VPC endpoint, or another DynamoDB-compatible endpoint.
 
 `dynamodb-source.json`:
 
@@ -1991,7 +1997,7 @@ airbyte sync --source kafka --source-config kafka-source.json \\
 
 ## Sync Elasticsearch indexes
 
-The built-in Elasticsearch source discovers user indices and destination-managed aliases under their logical names. It derives each stream schema from its mapping and reads documents with scroll pagination. Unfamiliar field types use an unconstrained schema that preserves their JSON values. The `read_page_size` setting controls the number of documents per page and defaults to 1000. Each response can contain up to 64 MiB, and smaller pages help with large documents. Search pages are checked for incomplete results and JSON number precision before the source acknowledges a stream. Store high-precision values as strings in Elasticsearch to preserve them in JSON records. It supports full refresh. The source and destination share endpoint, authentication, CA certificate, path prefix, and SSH bastion settings.
+The built-in Elasticsearch source discovers user indices and destination-managed aliases under their logical names. It derives each stream schema from its mapping and reads documents with scroll pagination. Unfamiliar field types use an unconstrained schema that preserves their JSON values. The `read_page_size` setting controls the number of documents per page and defaults to 1000. Each response can contain up to 64 MiB, and smaller pages help with large documents. Search pages are checked for completeness and JSON number precision before the source acknowledges a stream. Store high-precision values as strings in Elasticsearch to preserve them in JSON records. It supports full refresh. The source and destination share endpoint, authentication, CA certificate, path prefix, and SSH bastion settings.
 
 `elasticsearch-source.json`:
 
@@ -2177,11 +2183,11 @@ node dist/cli.js sync \
 Use `--docker-args '["--network","host"]'` for runtime options and `--docker-user <uid:gid>` to select a container user.
 The selected container user needs access to the mounted work directory and its private configuration files. With user namespaces, check the container-to-host UID mapping as well.
 
-When both process connectors advertise the same IPC data-channel version and support Protobuf or JSONL over SOCKET, syncs transfer records directly over shared Unix sockets. The runtime prefers Protobuf when both connectors support it and otherwise uses JSONL. Logs and checkpoint control stay on STDIO. Destination checkpoints are released after the matching source state arrives on the control channel, preserving per-stream and global state order while records move over sockets. The default socket count is twice the smaller connector CPU limit; Docker CPU flags such as `--cpus` and `--cpuset-cpus` inform that limit, with Node's available parallelism used when no limit is specified. Set `--socket-count <1-1024>` on `sync` to override it, or on `serve` to apply the override to control-plane sync jobs. Field selection, active file transfers, refresh jobs, and mapper transforms use STDIO. File-based streams whose configured catalogs set `include_files` to `false` can use SOCKET when both connectors advertise a compatible data channel.
+When both process connectors advertise the same IPC data-channel version and support Protobuf or JSONL over SOCKET, syncs transfer records directly over shared Unix sockets. The runtime prefers Protobuf when both connectors support it and otherwise uses JSONL. Logs and checkpoint control stay on STDIO. Destination checkpoints are released after the matching source state arrives on the control channel, preserving per-stream and global state order while records move over sockets. The default socket count is twice the smaller connector CPU limit; Docker CPU flags such as `--cpus` and `--cpuset-cpus` inform that limit, with Node's available parallelism as the default. Set `--socket-count <1-1024>` on `sync` to override it, or on `serve` to apply the override to control-plane sync jobs. Field selection, active file transfers, refresh jobs, and mapper transforms use STDIO. File-based streams whose configured catalogs set `include_files` to `false` can use SOCKET when both connectors advertise a compatible data channel.
 
 Control-plane connections also use SOCKET when destination routing preserves stream names and namespaces. Prefixes, namespace changes, and partial stream selections use STDIO so the runtime can apply routing and selection to each record.
 
-Socket record totals use the statistics supplied with checkpoints. Sync results, job attempts, and webhooks mark these totals with `recordCountsScope: "checkpointed"`. Records without checkpoint statistics and records after the last checkpoint may be outside the totals.
+Look for `recordCountsScope: "checkpointed"` in sync results, job attempts, and webhooks. Socket totals cover the statistics supplied with checkpoints. Account separately for records after the last checkpoint and any batches whose checkpoints omit statistics.
 
 Included raw files share a per-sync staging directory. The runtime mounts it at `/airbyte/staging/files` for both Docker actors and sets `AIRBYTE_STAGING_DIRECTORY` to that path. Each actor uses a private work directory for its config, catalog, and state files. The runtime verifies that file references resolve to files inside the shared staging directory, then removes the staging directory when the sync completes.
 
@@ -2207,7 +2213,7 @@ node dist/cli.js serve --host 127.0.0.1 --port 8000
 
 Generate a key once with `openssl rand -hex 32` and keep that value in the environment used to start the control plane so saved configurations remain available on later runs. Source and destination configurations, connection catalogs, stream configurations, source schema snapshots, pending schema reviews, application credentials, sync checkpoints, and persisted job catalogs and results are encrypted in the selected metadata database with AES-256-GCM. When SQLite is selected, existing values are upgraded when the control plane starts. The API base URL is http://127.0.0.1:8000/api/public/v1. The default SQLite database is stored in the .airbyte directory.
 
-Set `AIRBYTE_DATABASE_URL` to use PostgreSQL for shared control-plane metadata and per-connection sync state. PostgreSQL schema migrations run during startup, and multiple worker processes can claim separate jobs from the shared queue. Keep `AIRBYTE_SECRETS_KEY` consistent across control-plane instances. Set `databasePoolMax` to at least `2` for each PostgreSQL process to reserve a coordination session alongside regular database work. SQLite remains the default when no database URL is supplied; configure its file with `databasePath`.
+Set `AIRBYTE_DATABASE_URL` to use PostgreSQL for shared control-plane metadata and per-connection sync state. PostgreSQL schema migrations run during startup, and multiple worker processes can claim separate jobs from the shared queue. Keep `AIRBYTE_SECRETS_KEY` consistent across control-plane instances. Set `databasePoolMax` to at least `2` for each PostgreSQL process to reserve a coordination session alongside regular database work. Omit the database URL to use SQLite, the default. Set `databasePath` to choose the SQLite file.
 
 PostgreSQL coordination locks are scoped to the active schema. When upgrading from a version with database-wide locks, stop all workers and upgrade them together before restarting. Use the same search path for every worker in a control plane.
 
@@ -2219,7 +2225,7 @@ Library integrations can pass a `repository` to `startControlPlane` to supply an
 
 Paginated API responses include `next` and `previous` URLs. Without `AIRBYTE_PUBLIC_URL`, these are origin-relative paths. For absolute pagination URLs and proxy deployments, set `AIRBYTE_PUBLIC_URL` to the public HTTPS origin or path prefix.
 
-Bearer authentication is enabled by default. On loopback, when there is no application yet, the workbench opens first-application setup. For a server bound to a network interface, configure an application or seed one with `AIRBYTE_API_CLIENT_ID` and `AIRBYTE_API_CLIENT_SECRET` before startup. Use `--no-auth` on loopback for local development; the library also accepts `apiAuthentication: false`. Application secrets are encrypted in the selected metadata database with `AIRBYTE_SECRETS_KEY`. The API supports `GET /applications`, `GET /applications/{applicationId}`, and `DELETE /applications/{applicationId}`; application details include the client ID and secret. The `POST /applications/token` endpoint accepts JSON or form-encoded `client_id`, `client_secret`, and `grant-type: "client_credentials"`; it returns a signed token valid for 3 minutes by default. Pass it as `Authorization: Bearer <access-token>` on API requests. `AIRBYTE_API_TOKEN_SIGNING_KEY` sets a dedicated signing key; otherwise the client secret derives it.
+Bearer authentication is enabled by default. On loopback, the workbench opens a setup flow for the first application. For a server bound to a network interface, configure an application or seed one with `AIRBYTE_API_CLIENT_ID` and `AIRBYTE_API_CLIENT_SECRET` before startup. Use `--no-auth` on loopback for local development; the library also accepts `apiAuthentication: false`. Application secrets are encrypted in the selected metadata database with `AIRBYTE_SECRETS_KEY`. The API supports `GET /applications`, `GET /applications/{applicationId}`, and `DELETE /applications/{applicationId}`; application details include the client ID and secret. The `POST /applications/token` endpoint accepts JSON or form-encoded `client_id`, `client_secret`, and `grant-type: "client_credentials"`; it returns a signed token valid for 3 minutes by default. Pass it as `Authorization: Bearer <access-token>` on API requests. `AIRBYTE_API_TOKEN_SIGNING_KEY` sets a dedicated signing key; otherwise the client secret derives it.
 
 API error responses use Airbyte's RFC 7807 fields: `title`, `detail`, `type`, and a string `status` that matches the HTTP response. The `message` field remains available as a compatibility alias, and authentication errors include the `WWW-Authenticate: Bearer` header. Server-side failures return safe problem details and write bounded diagnostics to stderr; actionable connector and OAuth setup errors retain their client guidance.
 
@@ -2384,7 +2390,7 @@ The API includes workspace, source, destination, connection, and job listing and
 
 Set `jobConcurrency` to a whole number from 1 to 256 to run independent connections in parallel. Each SQLite database has one active background runner. PostgreSQL supports multiple runners that coordinate job recovery and restart from the last acknowledged state.
 
-Checkpoint writes from a job verify that its attempt is still running. After recovery supersedes an attempt, the earlier attempt cannot overwrite the connection’s saved state.
+Each checkpoint write verifies that the job attempt is still running. When recovery takes over, the runtime accepts updates from the new attempt and protects its checkpoints from earlier attempts.
 
 Job attempts have a configurable runtime limit through `jobTimeoutMs`, which defaults to 30 days. When an attempt reaches its limit, the runner signals the connector to stop and records a transient failure through the configured retry policy. The limit applies to each attempt, so retries receive a fresh runtime window.
 
@@ -2392,7 +2398,7 @@ Prometheus can scrape `GET /api/public/v1/metrics` for job and attempt statuses,
 
 Clear jobs remove destination data for every configured stream or for the selected `streamDescriptors`. They reset the corresponding saved state and advance those streams' generation metadata as destination work begins. Clear jobs use the same background queue, attempt history, cancellation, and recovery behavior as sync jobs. After a clear succeeds, create a sync job to load the streams again. In-process destinations can implement a native `clear` handler; protocol destinations receive an empty write with the advanced generation IDs. The JSONL destination removes matching records while preserving records from other streams in the same file.
 
-Clear jobs save the selected checkpoint reset before changing the destination. An interrupted clear leaves the streams ready for replay. Append destinations can receive replayed records if the destination clear did not finish.
+Clear jobs save the selected checkpoint reset before changing the destination. After an interruption, check which destination records remain before restarting the sync. The streams are ready for replay, so an append sync can repeat those records.
 
 The runtime preserves saved checkpoints when a source changes between `STREAM`, `GLOBAL`, and `LEGACY` state formats. To continue with the new format, run a reset for the connection and then start a sync. A reset clears the destination data for the configured streams.
 
@@ -2417,13 +2423,13 @@ const handle = await startControlPlane({
 
 For example, a connector configuration can use `"password": "secret_coordinate::warehouse-password"`. The saved configuration keeps the reference while connector operations receive the resolved value. Resolved values are redacted from connector logs and errors.
 
-Sync jobs retain attempt history at `GET /jobs/{jobId}/attempts`, with connector events tagged by attempt number. Configured catalogs receive a connection-wide `sync_id` and independent per-stream `generation_id` values; retries and recovery jobs reuse the same catalog snapshot. Full-refresh syncs advance a stream generation, and overwrite modes advance `minimum_generation_id` to the active generation. The control plane activates the prepared generations after saving the initial state reset. Retries use Airbyte Core defaults: up to five failures without committed or rejected records, and up to ten after records are committed or rejected. Complete failures back off for 10, 30, 90, and 270 seconds; partial failures retry immediately. Retry counts and due times persist in SQLite, so jobs remain incomplete through the retry delay and resume with the next attempt. Workers remain available for other connections during backoff. Configuration errors are surfaced for correction without retry. Override these values through the `jobRetryPolicy` option to `startControlPlane`.
+Sync jobs retain attempt history at `GET /jobs/{jobId}/attempts`, with connector events tagged by attempt number. Configured catalogs receive a connection-wide `sync_id` and independent per-stream `generation_id` values; retries and recovery jobs reuse the same catalog snapshot. Full-refresh syncs advance a stream generation, and overwrite modes advance `minimum_generation_id` to the active generation. The control plane activates the prepared generations after saving the initial state reset. Retries use Airbyte Core defaults: up to five failures without committed or rejected records, and up to ten after records are committed or rejected. Complete failures back off for 10, 30, 90, and 270 seconds; partial failures retry immediately. Retry counts and due times persist in SQLite, so jobs keep their `incomplete` status through the retry delay and resume with the next attempt. Workers remain available for other connections during backoff. Configuration errors are surfaced for correction without retry. Override these values through the `jobRetryPolicy` option to `startControlPlane`.
 
 Generation and sync IDs can be supplied when a connection is created. Connection edits retain the saved IDs for existing streams.
 
 Refresh jobs read and write the selected streams and preserve other streams’ checkpoints and generations. Selected refreshes and clears require each selected stream to have a unique destination.
 
-Connections accept manual, basic interval, and cron schedules. Cron schedules default to UTC and accept an optional IANA `timeZone`, such as `Etc/GMT-1`. Zones with daylight-saving time follow local clock changes. Quartz schedules skip nonexistent local times and use the later occurrence of a repeated time. Unix schedules shift a time in a spring-forward gap by the clock change and run a repeated autumn time once. Basic timing values include EVERY_1_HOUR, EVERY_2_HOURS, EVERY_3_HOURS, EVERY_4_HOURS, EVERY_6_HOURS, EVERY_8_HOURS, EVERY_12_HOURS, and EVERY_24_HOURS. Scheduled connections start with an immediate sync. The next run is calculated from the last sync start, including manual syncs. When a sync spans a scheduled time, one catch-up sync starts after it finishes. Cancellation advances the schedule from the cancellation time. Schedule recovery reports invalid saved schedules and continues processing other connections. Correcting the saved schedule allows recovery on a later dispatch. On restart or control-plane close, interrupted jobs are recorded as incomplete and a recovery job is queued from the last acknowledged state. The runner asks active connectors to stop before recovery. Incremental streams and initialized resumable full-refresh streams using append continue from their checkpoints. Full-refresh streams using overwrite or append-dedup restart so the replacement contains the complete stream. A job interrupted before its initial state reset starts with fresh full-refresh state.
+Connections accept manual, basic interval, and cron schedules. Cron schedules default to UTC and accept an optional IANA `timeZone`, such as `Etc/GMT-1`. Zones with daylight-saving time follow local clock changes. Quartz schedules skip nonexistent local times and use the later occurrence of a repeated time. Unix schedules shift a time in a spring-forward gap by the clock change and run a repeated autumn time once. Basic timing values include EVERY_1_HOUR, EVERY_2_HOURS, EVERY_3_HOURS, EVERY_4_HOURS, EVERY_6_HOURS, EVERY_8_HOURS, EVERY_12_HOURS, and EVERY_24_HOURS. Scheduled connections start with an immediate sync. The next run is calculated from the last sync start, including manual syncs. When a sync spans a scheduled time, one catch-up sync starts after it finishes. Cancellation advances the schedule from the cancellation time. Schedule recovery reports invalid saved schedules and continues processing other connections. Correcting the saved schedule allows recovery on a later dispatch. On restart or control-plane close, interrupted jobs are recorded as `incomplete` and a recovery job is queued from the last acknowledged state. The runner asks active connectors to stop before recovery. Incremental streams and initialized resumable full-refresh streams using append continue from their checkpoints. Full-refresh streams using overwrite or append-dedup restart so the replacement contains the complete stream. A job interrupted before its initial state reset starts with fresh full-refresh state.
 
 Connections default to Airbyte's `nonBreakingSchemaUpdatesBehavior: "ignore"`, which keeps syncs on the saved schema and makes discovered changes available for review. The Public API accepts and returns `ignore`, `disable_connection`, `propagate_columns`, and `propagate_fully`. The local `schemaChangePolicy` alias remains available with `approve_changes`, `stop_on_change`, `propagate_fields`, and `propagate_all` values. `propagate_fully` (or `propagate_all`) applies new and removed streams plus field additions, removals, and validation changes before sync. `propagate_columns` (or `propagate_fields`) applies field changes and removes streams that disappear from the source, while new streams remain unselected. `ignore` (or `approve_changes`) keeps syncing available streams with the saved schema and makes detected changes ready for review. Streams that return to the source catalog resume automatically. Discover streams and save the connection to apply the refreshed schema. `disable_connection` (or `stop_on_change`) pauses the connection when any schema change is detected. Schema review includes changes to required fields, value constraints, and types. Descriptive metadata can be updated independently. Cursor and active primary-key removals pause connections for review with every policy. Changes to the type or format of an active cursor or destination key, and fields that become optional, also pause the connection for review. Removed streams stop updating while their existing destination data remains available.
 
@@ -2986,7 +2992,7 @@ retriever:
 
 ### Pagination reset
 
-`SimpleRetriever.pagination_reset` restarts pagination when a requester response filter returns `RESET_PAGINATION`. `RESET` begins again with the paginator's initial token and allows one same-slice replay. `SPLIT_USING_CURSOR` restarts from the latest emitted cursor inside a `DatetimeBasedCursor` range, so records should arrive in ascending cursor order. `limits.number_of_records` can trigger a reset after a page pass reaches the configured count; pair record limits with a record selector that does not filter records.
+`SimpleRetriever.pagination_reset` restarts pagination when a requester response filter returns `RESET_PAGINATION`. `RESET` begins again with the paginator's initial token and allows one same-slice replay. `SPLIT_USING_CURSOR` restarts from the latest emitted cursor inside a `DatetimeBasedCursor` range, so records should arrive in ascending cursor order. `limits.number_of_records` can trigger a reset after a page pass reaches the configured count; pair record limits with a selector that keeps every record.
 
 ```yaml
 retriever:
@@ -3094,9 +3100,9 @@ decoder:
 
 ### Expanding nested records
 
-Add a `RecordExpander` to a `DpathExtractor` to emit one record for each item in a nested array. Paths can use `*` to expand matching arrays. `remain_original_record` embeds the source record under `original_record`; `parent_fields` copies selected parent values into each item; `merge_parent` combines parent fields with each item; and `on_no_records: emit_parent` keeps the parent when the configured path has no items.
+Add a `RecordExpander` to a `DpathExtractor` to emit one record for each item in a nested array. Paths can use `*` to expand matching arrays. `remain_original_record` embeds the source record under `original_record`; `parent_fields` copies selected parent values into each item; `merge_parent` combines parent fields with each item; and `on_no_records: emit_parent` keeps the parent when the configured path returns an empty collection.
 
-`truncation_indicator_path` can identify an API flag that marks an embedded list as incomplete. When it is truthy, `truncated_list_retriever` fetches the complete list with a nested `SimpleRetriever` or connector-local `CustomRetriever`. Request templates can read the parent as `stream_slice.parent_record`, enclosing `$parameters` are inherited, and a nested paginator reads every page. If the fetch returns no records, the embedded items are expanded as a fallback; a response shorter than the sibling `total_count` produces a warning.
+`truncation_indicator_path` can identify an API flag that marks a partial embedded list. When it is truthy, `truncated_list_retriever` fetches the complete list with a nested `SimpleRetriever` or connector-local `CustomRetriever`. Request templates can read the parent as `stream_slice.parent_record`, enclosing `$parameters` are inherited, and a nested paginator reads every page. An empty response falls back to expanding the embedded items. A response shorter than the sibling `total_count` produces a warning.
 
 ```yaml
 record_selector:
@@ -3190,7 +3196,7 @@ Stream discovery can include custom transformations. Their implementations are r
 
 `state_migrations` supports `LegacyToPerPartitionStateMigration` and `CustomStateMigration` classes. Built-in implementations cover the upstream GitHub, GitLab, HubSpot, Intercom, Slack, Stripe, and Zendesk migrations. Connector-local classes and explicitly registered classes take precedence. Custom classes implement synchronous `shouldMigrate(streamState)` and `migrate(streamState)`. Migrations run in order for incremental stream state, and migrated state is checkpointed before records are read.
 
-Set `RecordSelector.schema_normalization` to `Default` to cast values to the primitive types declared by the stream schema, including numeric and boolean strings. Values that cannot be converted retain their original value, and scalar values can be wrapped when the schema declares an array of primitive items. Use `None` to keep values as received.
+Set `RecordSelector.schema_normalization` to `Default` to cast values to the primitive types declared by the stream schema, including numeric and boolean strings. Values outside the target type keep their original representation, and scalar values can be wrapped when the schema declares an array of primitive items. Use `None` to keep values as received.
 
 `CustomPaginationStrategy` loads a connector-local class with the same `class_name` and constructor pattern. Implement `nextPageToken(body, response, context, records)` to return a JSON object for the next request, or `undefined` when pagination is complete. The context includes the stream state, partition and slice, current token, page number, selected page record count, effective `pageSize`, optional `pageSizeOverride`, and last record. Optional `getInitialToken()` and `getPageSize()` methods set the first token and page size. The `page_token_option.field_name` selects the matching property from the token object; a JSON `field_path` places the full token object at a nested body path. A `RequestPath` strategy returns the next URL as `{ url: "https://api.example.com/page/2" }`.
 

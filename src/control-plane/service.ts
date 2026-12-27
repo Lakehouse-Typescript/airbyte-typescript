@@ -3634,15 +3634,19 @@ async function readOAuthResponse(response: Response, maximumBytes: number): Prom
   const decoder = new TextDecoder();
   let bytes = 0;
   let text = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return text + decoder.decode();
-    bytes += value.byteLength;
-    if (bytes > maximumBytes) {
-      await reader.cancel();
-      throw new Error('OAuth token response is too large');
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      bytes += value.byteLength;
+      if (bytes > maximumBytes) {
+        void reader.cancel().catch(() => undefined);
+        throw new Error('OAuth token response is too large');
+      }
+      text += decoder.decode(value, { stream: true });
     }
-    text += decoder.decode(value, { stream: true });
+  } finally {
+    reader.releaseLock();
   }
 }
 

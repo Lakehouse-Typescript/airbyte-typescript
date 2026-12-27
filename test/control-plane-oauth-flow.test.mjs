@@ -50,8 +50,9 @@ test('source and destination OAuth exchange credentials once and bind secrets to
   const { store, service, workspaceId } = fixture();
   const requests = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
-    requests.push({ url, options });
-    return Response.json({ tokens: { refresh: 'refresh-secret' }, expires_in: 3600 });
+    const response = Response.json({ tokens: { refresh: 'refresh-secret' }, expires_in: 3600 });
+    requests.push({ url, options, response });
+    return response;
   });
   try {
     for (const role of ['source', 'destination']) {
@@ -80,6 +81,7 @@ test('source and destination OAuth exchange credentials once and bind secrets to
       assert.equal(resource.configuration.credentials.client_secret, '**********');
       await assert.rejects(service.completeOAuthCallback(new URLSearchParams({ state, code: 'again' })), code(400));
       const request = requests.at(-1);
+      assert.equal(request.response.body.locked, false);
       assert.equal(request.url, 'https://identity.example/token');
       assert.equal(request.options.redirect, 'error');
       assert.equal(request.options.headers['x-client'], 'client-id');

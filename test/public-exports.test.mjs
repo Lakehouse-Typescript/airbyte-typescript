@@ -6,6 +6,11 @@ import * as api from 'airbyte-typescript';
 test('the package exposes its documented entry points and declarations', async () => {
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   for (const [subpath, target] of Object.entries(manifest.exports)) {
+    if (subpath === './package.json') {
+      const metadata = await import('airbyte-typescript/package.json', { with: { type: 'json' } });
+      assert.deepEqual(metadata.default, manifest);
+      continue;
+    }
     await access(new URL('../' + target.types, import.meta.url));
     const name = subpath === '.' ? manifest.name : manifest.name + subpath.slice(1);
     const exports = await import(name);
