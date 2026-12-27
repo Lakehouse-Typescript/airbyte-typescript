@@ -70,3 +70,4 @@ export * from './connectors/amazon-seller-partner.js';
 export * from './connectors/airbyte.js';
 export * from './connectors/registry.js';
 export * from './control-plane/index.js';
+export { isControlPlaneError } from './error-definitions.js';

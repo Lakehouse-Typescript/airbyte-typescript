@@ -38,3 +38,4 @@ export {
   WebhookTargetPolicyError,
   WorkspaceUnavailableError,
 } from './error-definitions.js';
+export { isControlPlaneError } from './error-definitions.js';

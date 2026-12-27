@@ -138,3 +138,19 @@ export class WorkspaceUnavailableError extends Error {
     this.name = 'WorkspaceUnavailableError';
   }
 }
+
+/** Match ControlPlaneError and optionally narrow its statusCode. */
+export function isControlPlaneError<
+  Value extends ControlPlaneError['statusCode'],
+>(
+  error: unknown, status: Value, ...others: Value[]
+): error is ControlPlaneError & { readonly statusCode: Value };
+export function isControlPlaneError(
+  error: unknown, ...statuses: ControlPlaneError['statusCode'][]
+): error is ControlPlaneError;
+export function isControlPlaneError(
+  error: unknown, ...statuses: ControlPlaneError['statusCode'][]
+): error is ControlPlaneError {
+  return error instanceof ControlPlaneError &&
+    (statuses.length === 0 || statuses.includes(error.statusCode));
+}

@@ -3497,6 +3497,13 @@ exit.
 Declare the store first and the job runner second so the runner finishes releasing its
 jobs before the database closes.
 
+## Narrow caught errors
+
+Import `isControlPlaneError` from `airbyte-typescript` or
+`airbyte-typescript/errors`. `isControlPlaneError(error, 404)` narrows
+`error.statusCode` to `404`. Pass several values to match any of them, or just
+`error` to match the class.
+
 ## Development
 
 ```sh
