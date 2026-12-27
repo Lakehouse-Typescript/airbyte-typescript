@@ -3577,5 +3577,16 @@ conditional resumable uploads with fake-gcs-server 1.56.1.
 
 The Airbyte protocol JSON Schema version and source license are recorded in `spec/` and `NOTICE`.
 
+### Resume an appended file
+
+Keep the checkpoint with the input it describes. The JSONL and CSV cases
+append rows, resume from the saved offset, then check how the reader handles
+a rewritten or truncated file.
+
+```sh
+npm run build
+node --test test/file-checkpoint.test.mjs
+```
+
 [lh-pkg]: https://www.npmjs.com/package/airbyte-typescript
 [lh-hub]: https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs
