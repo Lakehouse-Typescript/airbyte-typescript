@@ -60,6 +60,19 @@ Run the same command again. The output still contains two records because this
 example uses overwrite mode. For an append workflow, follow
 [Resume local file syncs](#resume-local-file-syncs).
 
+To check the saved records from the command line, run this in the sync directory.
+It prints `user01` and `user02` on separate lines.
+
+```sh
+node --input-type=module <<'JS'
+import { createReadStream } from 'node:fs';
+import { createInterface } from 'node:readline';
+
+const lines = createInterface({ input: createReadStream('output.jsonl'), crlfDelay: Infinity });
+for await (const line of lines) console.log(JSON.parse(line).data.name);
+JS
+```
+
 ### Checkpoints and concurrent writers
 
 Checkpoint files contain Airbyte state objects or `STATE` envelopes, one JSON value per line. A file can hold multiple stream states or successive states of the same type. Resuming uses the latest state for each stream or the latest GLOBAL or LEGACY snapshot. The runtime reports the file path and line for invalid messages and checks that saved states use one state type before starting the sync.
