@@ -48,6 +48,7 @@ interface DestinationSettings {
   mainBranchName: string;
   normalizeColumnNames: boolean;
   flushBatchSizeMb: number;
+  currentState: boolean;
 }
 
 interface ValueMapping {
@@ -73,6 +74,7 @@ interface IcebergStream {
   table: RestTable;
   mode: 'append' | 'overwrite' | 'append_dedup';
   fullRefreshDedup: boolean;
+  cdc?: { deletedAt: string | undefined; acceptsTruncate: boolean; truncated: boolean };
   buffer: Record<string, unknown>[];
   pendingBytes: number;
   writeBranch?: string;
@@ -207,6 +209,10 @@ const destinationSpecification: ConnectorSpecification = {
       default_namespace: { type: 'string', minLength: 1, default: 'default', title: 'Default Namespace' },
       main_branch_name: { type: 'string', minLength: 1, default: 'main', title: 'Main Branch Name' },
       normalize_column_names: { type: 'boolean', default: false, title: 'Normalize Column Names' },
+      cdc_mode: {
+        type: 'string', enum: ['preserve', 'current_state'], default: 'preserve', title: 'CDC Mode',
+        description: 'Apply declared delete and truncate markers in incremental append-dedup syncs with current_state.',
+      },
       flush_batch_size_mb: { type: 'integer', minimum: 1, maximum: 512, default: 16, title: 'Flush Batch Size (MB)' },
     },
   },
@@ -318,14 +324,19 @@ export class S3DataLakeDestination implements AirbyteDestination {
       await createStreamPlans(connection.catalog, catalog, settings, streams, signal);
       const byStream = new Map(streams.map((stream) => [stream.key, stream]));
       using deferredStates = new DeferredCheckpointQueue<AirbyteStateMessage>();
-      const hasTruncateSync = streams.some((stream) => isTruncate(stream));
+      const deferCheckpoints = streams.some((stream) => isTruncate(stream) || stream.branchNeedsCreation);
       const batchLimitBytes = settings.flushBatchSizeMb * 1024 * 1024;
 
       const flushStream = async (stream: IcebergStream): Promise<void> => {
-        if (stream.buffer.length === 0) return;
+        if (stream.buffer.length === 0 && !stream.cdc?.truncated) return;
         throwIfAborted(signal);
         const rows = stream.buffer.splice(0, stream.buffer.length);
         stream.pendingBytes = 0;
+        if (stream.cdc) {
+          await mergeChanges(stream, stream.cdc, rows, signal);
+          stream.cdc.truncated = false;
+          return;
+        }
         const deduplicated = stream.mode === 'append_dedup' || stream.fullRefreshDedup
           ? deduplicateRows(rows, stream.primaryKey)
           : rows;
@@ -386,6 +397,13 @@ export class S3DataLakeDestination implements AirbyteDestination {
             );
           }
           const data = projectAirbyteRecordData(message.record.data, stream.configured.stream.json_schema);
+          if (stream.cdc?.acceptsTruncate && data._ab_cdc_truncate === true) {
+            // A truncate supersedes all earlier records in this uncommitted batch.
+            stream.buffer.length = 0;
+            stream.pendingBytes = 0;
+            stream.cdc.truncated = true;
+            continue;
+          }
           const row = mapRecord(data, stream.fields, stream.primaryKey);
           assertPrimaryKeyData(stream, row);
           const bytes = Buffer.byteLength(JSON.stringify(row, bigintJsonReplacer));
@@ -396,7 +414,7 @@ export class S3DataLakeDestination implements AirbyteDestination {
           stream.pendingBytes += bytes;
         } else if (message.type === 'STATE') {
           await flushAll();
-          if (hasTruncateSync) deferredStates.push(message.state);
+          if (deferCheckpoints) deferredStates.push(message.state);
           else yield message.state;
         } else {
           await onMessage?.(message);
@@ -489,7 +507,10 @@ async function createStreamPlans(
           if (!nextNames.has(field.name)) update.deleteColumn(field.name);
         }
         update.unionByNameWith(schema);
-        for (const key of primaryKey) update.requireColumn(key);
+        // Iceberg treats requireColumn as an incompatible change, even on an existing required key.
+        for (const key of primaryKey) {
+          if (!table.schema.fields.some((field) => field.name === key && field.required)) update.requireColumn(key);
+        }
         update.setIdentifierFields(primaryKey);
       }, signal === undefined ? {} : { signal });
     } else {
@@ -527,6 +548,12 @@ async function createStreamPlans(
       table,
       mode,
       fullRefreshDedup: mode === 'append_dedup' && configured.sync_mode === 'full_refresh',
+      ...(settings.currentState && mode === 'append_dedup' && configured.sync_mode === 'incremental'
+        ? { cdc: {
+          deletedAt: fields.find((field) => field.sourceName === '_ab_cdc_deleted_at')?.targetName,
+          acceptsTruncate: fields.some((field) => field.sourceName === '_ab_cdc_truncate'),
+          truncated: false,
+        } } : {}),
       buffer: [],
       pendingBytes: 0,
       ...(writeBranch === undefined ? {} : { writeBranch }),
@@ -709,6 +736,35 @@ function assertPrimaryKeyData(stream: IcebergStream, row: Record<string, unknown
       throw new SyncError(`S3 Data Lake record for ${stream.identifier.name} has a null primary key field ${key}`);
     }
   }
+}
+
+async function mergeChanges(
+  stream: IcebergStream,
+  cdc: NonNullable<IcebergStream['cdc']>,
+  rows: Record<string, unknown>[],
+  signal?: AbortSignal,
+): Promise<void> {
+  const deleted = (row: Readonly<Record<string, unknown>>) =>
+    cdc.deletedAt !== undefined && row[cdc.deletedAt] != null;
+  const emptyRow = Object.fromEntries(stream.fields.map((field) => [field.targetName, null]));
+  const changes = new Map<string, Record<string, unknown>>();
+  for (const row of rows) {
+    const key = JSON.stringify(stream.primaryKey.map((name) => row[name]), bigintJsonReplacer);
+    const previous = changes.get(key);
+    // A reinsert starts a new row. Omissions in ordinary updates retain the earlier values.
+    const reset = previous ? deleted(previous) : cdc.truncated;
+    changes.set(key, deleted(row) ? row : { ...(reset ? emptyRow : previous), ...row });
+  }
+  stream.table = await stream.table.mergeInto([...changes.values()], {
+    keys: stream.primaryKey,
+    ...(stream.writeBranch === undefined ? {} : { branch: stream.writeBranch }),
+    ...(signal === undefined ? {} : { signal }),
+    whenMatched: (_target, source) => deleted(source)
+      ? { action: 'delete' }
+      : { action: 'update', values: source },
+    whenNotMatched: (source) => deleted(source) ? undefined : source,
+    ...(cdc.truncated ? { whenNotMatchedBySource: () => ({ action: 'delete' as const }) } : {}),
+  });
 }
 
 function deduplicateRows(
@@ -1062,6 +1118,9 @@ function parseDestinationSettings(config: JsonObject): DestinationSettings {
   const defaultNamespace = splitNamespace(optionalString(config.default_namespace, 'default_namespace') ?? 'default');
   const mainBranchName = optionalString(config.main_branch_name, 'main_branch_name') ?? 'main';
   const normalizeColumnNames = config.normalize_column_names === true;
+  if (config.cdc_mode !== undefined && config.cdc_mode !== 'preserve' && config.cdc_mode !== 'current_state') {
+    throw new ConfigurationError('Configuration field cdc_mode must be preserve or current_state');
+  }
   if (config.normalize_column_names !== undefined && typeof config.normalize_column_names !== 'boolean') {
     throw new ConfigurationError('Configuration field normalize_column_names must be a boolean');
   }
@@ -1086,6 +1145,7 @@ function parseDestinationSettings(config: JsonObject): DestinationSettings {
     defaultNamespace,
     mainBranchName,
     normalizeColumnNames,
+    currentState: config.cdc_mode === 'current_state',
     flushBatchSizeMb,
   };
 }

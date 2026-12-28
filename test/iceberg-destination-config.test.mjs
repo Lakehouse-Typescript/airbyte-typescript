@@ -35,6 +35,7 @@ test('Iceberg validates catalog, warehouse and authentication settings', async (
     [{ flush_batch_size_mb: '16' }, /flush_batch_size_mb/u],
     [{ flush_batch_size_mb: 0 }, /flush_batch_size_mb/u],
     [{ flush_batch_size_mb: 513 }, /flush_batch_size_mb/u],
+    [{ cdc_mode: 'invalid' }, /cdc_mode must be preserve or current_state/u],
     [{ allow_insecure_http: 'yes' }, /allow_insecure_http must be a boolean/u],
     [{ catalog_type: { type: 'Polaris', catalog_uri: 'https://catalog.example.com' } }, /Polaris catalog name/u],
     [{ catalog_type: { type: 'Polaris', catalog_uri: 'https://catalog.example.com',
