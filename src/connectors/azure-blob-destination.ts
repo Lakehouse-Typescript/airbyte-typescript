@@ -28,13 +28,13 @@ import type {
   AzureBlobClientFactory,
   AzureBlobFileConfiguration,
 } from './azure-blob-file.js';
-import { isGzipObjectStorageOutput, ObjectStorageStreamWriter } from './s3-destination.js';
+import { isGzipObjectStorageOutput, ObjectStorageStreamWriter } from './object-storage-writer.js';
 import { assertNewObjectKey, validateObjectStorageNames } from './object-storage-keys.js';
 import type {
   ObjectStorageCompression,
   ObjectStorageFormat,
   ObjectStorageWriterSettings,
-} from './s3-destination.js';
+} from './object-storage-writer.js';
 
 interface AzureBlobDestinationConfiguration {
   azure: AzureBlobFileConfiguration;

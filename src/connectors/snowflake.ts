@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Connection, ConnectionOptions, DataType, RowStatement } from 'snowflake-sdk';
 import { ConfigurationError } from '../core/errors.js';
+import { connectorDriverError } from '../runtime/drivers.js';
 import { ConnectorStateManager } from '../core/state-manager.js';
 import { stateEnvelope } from '../protocol/messages.js';
 import { projectAirbyteRecordData } from '../protocol/record-schema.js';
@@ -1474,7 +1475,7 @@ async function connectSnowflake(
   signal?: AbortSignal,
 ): Promise<SnowflakeSourceClient> {
   throwIfAborted(signal);
-  const { default: snowflake } = await import('snowflake-sdk');
+  const { default: snowflake } = await import('snowflake-sdk').catch(connectorDriverError('snowflake'));
   throwIfAborted(signal);
   const connection = snowflake.createConnection(snowflakeConnectionOptions(settings));
   const abortConnection = (): void => connection.destroy(() => undefined);

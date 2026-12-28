@@ -11,6 +11,7 @@ import { once } from 'node:events';
 import type { Writable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { ConfigurationError } from '../core/errors.js';
+import { connectorDriverError } from '../runtime/drivers.js';
 import { JsonNumberPrecisionError, parseJsonWithNumberFidelity } from '../core/json.js';
 import { ConnectorStateManager } from '../core/state-manager.js';
 import { AIRBYTE_PROTOCOL_VERSION } from '../protocol/types.js';
@@ -1613,7 +1614,7 @@ async function finishAndDeleteStage(stage: StagedFile): Promise<void> {
 }
 
 async function createBigQueryClient(settings: BigQueryConfiguration, signal?: AbortSignal): Promise<BigQuery> {
-  const { BigQuery } = await import('@google-cloud/bigquery');
+  const { BigQuery } = await import('@google-cloud/bigquery').catch(connectorDriverError('bigquery'));
   throwIfAborted(signal);
   return new BigQuery({
     projectId: settings.jobProjectId,

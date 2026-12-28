@@ -25,13 +25,12 @@ function isJsonObject(value: unknown): value is JsonObject {
 }
 
 const require = createRequire(import.meta.url);
-const Ajv = require('ajv') as typeof import('ajv').default;
-const addFormats = require('ajv-formats') as typeof import('ajv-formats').default;
-
 export function validateConfiguration(
   specification: ConnectorSpecification,
   configuration: JsonObject,
 ): void {
+  const Ajv = require('ajv') as typeof import('ajv').default;
+  const addFormats = require('ajv-formats') as typeof import('ajv-formats').default;
   const schema = specification.connectionSpecification;
   const validator = new Ajv({ allErrors: true, ownProperties: true, strict: false, allowUnionTypes: true });
   addFormats(validator);

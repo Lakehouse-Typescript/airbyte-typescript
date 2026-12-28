@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { SyncJobRunner, PostgresControlPlaneStore, SqliteControlPlaneStore } from 'airbyte-typescript';
+import { SyncJobRunner, PostgresControlPlaneStore, SqliteControlPlaneStore } from 'airbyte-typescript/control-plane';
 
 for (const Resource of [SyncJobRunner, PostgresControlPlaneStore]) {
   test(`${Resource.name} forwards close failures on disposal`, async () => {

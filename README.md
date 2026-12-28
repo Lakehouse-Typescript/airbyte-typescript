@@ -23,6 +23,17 @@ cat output.jsonl
 
 Look for `Ada` and `Sam` in the `data` fields. Run the sync again and you’ll still see two records. The default overwrite mode replaces the selected stream on each refresh.
 
+## Choose connectors
+
+The base install includes JSONL, CSV, SQLite and the sync runtime. To connect PostgreSQL to an Iceberg destination, run these commands and copy each printed install command into your project.
+
+```sh
+npx airbyte drivers source postgres
+npx airbyte drivers destination s3-data-lake
+```
+
+Import classes from their connector entry points, such as `airbyte-typescript/connectors/postgres`. The [driver guide](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md#install-connector-drivers) covers the package root, the control plane and migration from the all-in-one entry point.
+
 ## Resume local file syncs
 
 For an append workflow, [use incremental append mode](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md#resume-local-file-syncs) and keep the state file with its input. Add new lines to the input, then rerun the sync to pick up where you left off.

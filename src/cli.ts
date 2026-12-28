@@ -17,7 +17,8 @@ import type {
   JsonObject,
 } from './protocol/types.js';
 import { runDestinationActor, runSourceActor } from './runtime/actor.js';
-import { listBuiltinConnectors, loadAirbyteConnector } from './runtime/load-connector.js';
+import { driverInstallCommand } from './runtime/drivers.js';
+import { connectorDrivers, isBuiltinConnector, listBuiltinConnectors, loadAirbyteConnector } from './runtime/load-connector.js';
 import {
   dockerConnectorCommand,
   ProcessAirbyteDestination,
@@ -359,6 +360,7 @@ const commandUsage: Readonly<Record<string, string>> = {
   'sync': '(--source <connector> | --source-executable <program> | --source-image <image>) --source-config <file> (--destination <connector> | --destination-executable <program> | --destination-image <image>) --destination-config <file> [--catalog <file>] [--state <file>] [--socket-count <1-1024>] [--connector-registry-url <url-or-file>]',
   'serve': '[--host 127.0.0.1] [--port 8000] [--data-dir .airbyte] [--database .airbyte/airbyte.db | --database-url <url>] [--socket-count <1-1024>] [--connector-registry-url <url-or-file>] [--no-auth]',
   'import-control-plane': '--from-sqlite <path> --database-url <postgres-url>',
+  'drivers': '<source|destination> <connector> | all',
   'actor': '<source|destination> <connector> <protocol-command> [options] [--connector-registry-url <url-or-file>]',
 };
 
@@ -397,6 +399,19 @@ export async function runCli(args = process.argv.slice(2)): Promise<number> {
   }
   if (rest[0] === '--help' || rest[0] === '-h') {
     printHelp(command);
+    return 0;
+  }
+  if (command === 'drivers') {
+    if (rest.length === 1 && rest[0] === 'all') {
+      const { peerDependencies } = createRequire(import.meta.url)('../package.json');
+      console.log(driverInstallCommand(Object.keys(peerDependencies)));
+      return 0;
+    }
+    const [role, name] = rest;
+    if (rest.length !== 2 || (role !== 'source' && role !== 'destination') || !name || !isBuiltinConnector(name, role)) {
+      throw new TypeError('Choose a built-in connector with ' + cliName + ' drivers <source|destination> <connector>');
+    }
+    console.log(driverInstallCommand(connectorDrivers(name, role)));
     return 0;
   }
   if (command === 'actor') return actor(rest);

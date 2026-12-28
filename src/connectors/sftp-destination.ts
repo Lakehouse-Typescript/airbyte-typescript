@@ -21,12 +21,12 @@ import type {
   ConnectorSpecification,
   JsonObject,
 } from '../protocol/types.js';
-import { ObjectStorageStreamWriter } from './s3-destination.js';
+import { ObjectStorageStreamWriter } from './object-storage-writer.js';
 import type {
   ObjectStorageCompression,
   ObjectStorageFormat,
   ObjectStorageWriterSettings,
-} from './s3-destination.js';
+} from './object-storage-writer.js';
 import { SftpFileStreamReader, parseSftpConfiguration } from './sftp-file.js';
 import type { SftpFileConfiguration, SftpFileStreamReaderOptions, SftpSession } from './sftp-file.js';
 

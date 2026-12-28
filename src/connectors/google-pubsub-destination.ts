@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import type { JWTInput } from 'google-auth-library';
 import { randomUUID } from 'node:crypto';
 import { ConfigurationError, SyncError } from '../core/errors.js';
+import { connectorDriverError } from '../runtime/drivers.js';
 import { AIRBYTE_PROTOCOL_VERSION } from '../protocol/types.js';
 import { projectAirbyteRecordData } from '../protocol/record-schema.js';
 import type {
@@ -23,7 +24,7 @@ function defaultClient(options: GooglePubSubClientOptions): GooglePubSubClient {
   try {
     sdk = require('@google-cloud/pubsub') as typeof import('@google-cloud/pubsub');
   } catch (cause) {
-    throw new ConfigurationError('Google Pub/Sub requires npm install @google-cloud/pubsub', { cause });
+    return connectorDriverError('pubsub', 'destination')(cause);
   }
   return new sdk.PubSub(options);
 }

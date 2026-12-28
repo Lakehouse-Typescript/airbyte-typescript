@@ -1,7 +1,6 @@
 import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 import type { AnySchema, ValidateFunction } from 'ajv';
-import { parse as parseYaml } from 'yaml';
 import { ProtocolError } from '../core/errors.js';
 import { jsonValueError } from '../core/json-value.js';
 import type {
@@ -18,12 +17,11 @@ import type {
 } from './types.js';
 
 const require = createRequire(import.meta.url);
-const Ajv = require('ajv') as typeof import('ajv').default;
-const addFormats = require('ajv-formats') as typeof import('ajv-formats').default;
-const protocolValidators = createProtocolValidators();
-const validateProtocolMessage = protocolValidators.message;
-const validateConfiguredCatalog = protocolValidators.configuredCatalog;
-const validateDestinationCatalog = protocolValidators.destinationCatalog;
+let compiled: ReturnType<typeof createProtocolValidators> | undefined;
+function validators() {
+  return compiled ??= createProtocolValidators();
+}
+
 const messagePayloadFields: Record<AirbyteMessageType, string> = {
   RECORD: 'record',
   STATE: 'state',
@@ -50,7 +48,7 @@ export function isAirbyteMessage(value: unknown): value is AirbyteMessage {
 }
 
 function isProtocolEnvelope(value: unknown): value is AirbyteMessage {
-  if (!isObject(value) || !validateProtocolMessage(value)) return false;
+  if (!isObject(value) || !validators().message(value)) return false;
   const message = value as Record<string, unknown>;
   const expectedPayloadField = messagePayloadFields[message.type as AirbyteMessageType];
   if (expectedPayloadField === undefined) return false;
@@ -102,7 +100,7 @@ export function assertConfiguredAirbyteCatalog(
 }
 
 export function isConfiguredAirbyteCatalog(value: unknown): value is ConfiguredAirbyteCatalog {
-  return jsonValueError(value) === undefined && isObject(value) && validateConfiguredCatalog(value);
+  return jsonValueError(value) === undefined && isObject(value) && validators().configuredCatalog(value);
 }
 
 export function assertDestinationCatalog(
@@ -111,7 +109,7 @@ export function assertDestinationCatalog(
 ): asserts value is DestinationCatalog {
   const jsonError = jsonValueError(value);
   if (jsonError !== undefined) throw new ProtocolError(`${label}: ${jsonError}`);
-  if (!isObject(value) || !validateDestinationCatalog(value)) {
+  if (!isObject(value) || !validators().destinationCatalog(value)) {
     throw new ProtocolError(`${label} is not a valid DestinationCatalog`);
   }
 }
@@ -151,6 +149,9 @@ function createProtocolValidators(): {
   configuredCatalog: ValidateFunction;
   destinationCatalog: ValidateFunction;
 } {
+  const Ajv = require('ajv') as typeof import('ajv').default;
+  const addFormats = require('ajv-formats') as typeof import('ajv-formats').default;
+  const { parse: parseYaml } = require('yaml') as typeof import('yaml');
   const protocolSchema: unknown = parseYaml(readFileSync(
     new URL('../../spec/airbyte_protocol_v0.yaml', import.meta.url),
     'utf8',

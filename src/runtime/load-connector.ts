@@ -1,3 +1,4 @@
+import { connectorDriverError, profileDrivers } from './drivers.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isAbsolute, resolve } from 'node:path';
 import { AirbyteConnectorRegistry } from '../connectors/registry.js';
@@ -7,7 +8,13 @@ import { dockerConnectorCommand, ProcessAirbyteDestination, ProcessAirbyteSource
 
 export type ConnectorRole = 'source' | 'destination';
 
-const builtinSources = {
+// Keep the key union in public declarations while hiding driver-specific
+// implementations from TypeScript projects using just the runtime.
+function factories<T>() {
+  return <Name extends string>(entries: Record<Name, () => Promise<T>>) => entries;
+}
+
+const builtinSources = factories<AirbyteSource>()({
   'airbyte': () => import('../connectors/airbyte.js').then((module) => new module.AirbyteMetadataSource()),
   'jsonl-file': () => import('../connectors/jsonl-file.js').then((module) => new module.JsonlFileSource()),
   'csv-file': () => import('../connectors/csv-file.js').then((module) => new module.CsvFileSource()),
@@ -60,9 +67,9 @@ const builtinSources = {
   'tiktok-marketing': () => import('../connectors/tiktok-marketing.js').then((module) => new module.TikTokMarketingSource()),
   'amazon-ads': () => import('../connectors/amazon-ads.js').then((module) => new module.AmazonAdsSource()),
   'amazon-seller-partner': () => import('../connectors/amazon-seller-partner.js').then((module) => new module.AmazonSellerPartnerSource()),
-} satisfies Record<string, () => Promise<AirbyteSource>>;
+});
 
-const builtinDestinations = {
+const builtinDestinations = factories<AirbyteDestination>()({
   'jsonl-file': () => import('../connectors/jsonl-file.js').then((module) => new module.JsonlFileDestination()),
   'csv-file': () => import('../connectors/csv-file.js').then((module) => new module.CsvFileDestination()),
   's3': () => import('../connectors/s3-destination.js').then((module) => new module.S3Destination()),
@@ -87,7 +94,7 @@ const builtinDestinations = {
   'kafka': () => import('../connectors/kafka.js').then((module) => new module.KafkaDestination()),
   'google-sheets': () => import('../connectors/google-sheets-destination.js').then((module) => new module.GoogleSheetsDestination()),
   'pubsub': () => import('../connectors/google-pubsub-destination.js').then((module) => new module.GooglePubSubDestination()),
-} satisfies Record<string, () => Promise<AirbyteDestination>>;
+});
 
 export type BuiltinConnectorName = keyof typeof builtinSources | keyof typeof builtinDestinations;
 
@@ -97,6 +104,13 @@ export function listBuiltinConnectors(role: ConnectorRole): string[] {
 
 export function isBuiltinConnector(name: string, role: ConnectorRole): name is BuiltinConnectorName {
   return Object.hasOwn(role === 'source' ? builtinSources : builtinDestinations, name);
+}
+
+export function connectorDrivers(name: string, role: ConnectorRole): string[] {
+  if ((role !== 'source' && role !== 'destination') || !isBuiltinConnector(name, role)) {
+    throw new TypeError('Choose a built-in connector and a supported role');
+  }
+  return profileDrivers(name, role);
 }
 
 export async function loadConnector(name: string, role: 'source'): Promise<AirbyteSource>;
@@ -113,7 +127,7 @@ export async function loadConnector(
     const factories: Record<string, () => Promise<AirbyteSource | AirbyteDestination>> =
       role === 'source' ? builtinSources : builtinDestinations;
     const factory = factories[name];
-    if (factory) return factory();
+    if (factory) return factory().catch(connectorDriverError(name, role));
   }
   const otherRole = role === 'source' ? 'destination' : 'source';
   if (isBuiltinConnector(name, otherRole)) {

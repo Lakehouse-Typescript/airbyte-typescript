@@ -23,6 +23,7 @@ import { airbyteStreamState as stateForStream } from '../protocol/state.js';
 export { airbyteStreamState as stateForStream } from '../protocol/state.js';
 import { jsonNumberFidelityTransform, parseJsonWithNumberFidelity } from '../core/json.js';
 import { ConfigurationError } from '../core/errors.js';
+import { rethrowDriverError } from '../runtime/drivers.js';
 import { remoteHttpStatusError, remoteOperationError } from './remote-http-errors.js';
 import type {
   AirbyteCatalog,
@@ -1785,7 +1786,7 @@ async function readExcelSheet(
   const sheetRows = sampleRowCount !== undefined && Number.isSafeInteger(sampleRowCount)
     ? Math.max(sampleRowCount, 1)
     : undefined;
-  const { parse: parseWorkbook } = await import('node-xlsx');
+  const { parse: parseWorkbook } = await import('node-xlsx').catch((error) => rethrowDriverError(error, ['node-xlsx']));
   throwIfAborted(context.signal);
   try {
     const worksheets = parseWorkbook<unknown[]>(
@@ -2372,7 +2373,7 @@ interface FeatherColumnSelection {
 async function readFeatherTable(context: FileBasedParserContext): Promise<FeatherTable> {
   throwIfAborted(context.signal);
   const bytes = await readFileBytes(context);
-  const { tableFromIPC } = await import('arrow-typescript');
+  const { tableFromIPC } = await import('arrow-typescript').catch((error) => rethrowDriverError(error, ['arrow-typescript']));
   throwIfAborted(context.signal);
   try {
     return tableFromIPC(bytes);

@@ -333,7 +333,11 @@
       "types": "./dist/control-plane/index.d.ts",
       "default": "./dist/control-plane/index.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./all": {
+      "types": "./dist/all.d.ts",
+      "default": "./dist/all.js"
+    }
   },
   "scripts": {
     "lint": "npm run lint:errors",
@@ -346,9 +350,84 @@
     "test:coverage": "npm run build && c8 node --test --test-concurrency=6 test/*.test.mjs",
     "coverage:check": "c8 check-coverage --lines=99 --statements=99 --functions=99 --branches=99",
     "coverage:gaps": "node scripts/coverage-gaps.mjs",
+    "test:package": "node scripts/test-package.mjs",
     "test:local-databases": "python3 scripts/test-local-databases.py"
   },
   "dependencies": {
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "any-ascii": "^0.3.3",
+    "better-sqlite3": "^13.2.0",
+    "cron-parser": "^5.10.7",
+    "fast-xml-parser": "^5.12.1",
+    "fflate": "^0.8.4",
+    "stream-json": "^3.9.0",
+    "undici": "^7.30.5",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1189.0",
+    "@aws-sdk/client-s3": "^3.1189.0",
+    "@aws-sdk/client-sts": "^3.1189.0",
+    "@aws-sdk/credential-provider-node": "^3.972.102",
+    "@aws-sdk/lib-storage": "^3.1189.0",
+    "@azure/storage-blob": "^12.34.0",
+    "@babel/parser": ">=7.29.21",
+    "@clickhouse/client": "^1.26.0",
+    "@confluentinc/kafka-javascript": "^1.11.1",
+    "@databricks/sql": "^2.4.0",
+    "@duckdb/node-api": "^2.0.1-r.1",
+    "@google-cloud/bigquery": "^9.7.1",
+    "@google-cloud/pubsub": "^6.5.0",
+    "@google-cloud/storage": ">=9.1.0",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/mssql": "^12.3.2",
+    "@types/node": "^24.10.1",
+    "@types/node-fetch": "^2.6.13",
+    "@types/node-int64": ">=0.4.0",
+    "@types/oracledb": "^26.0.1",
+    "@types/pg": ">=8.0.0",
+    "@types/pg-cursor": "^2.7.2",
+    "@types/ssh2": "^1.15.6",
+    "@types/thrift": ">=0.10.0",
+    "@types/yauzl": "^3.4.0",
+    "@vlasky/zongji": "^0.9.0",
+    "arrow-typescript": ">=0.1.0",
+    "avsc": "^5.7.9",
+    "aws-msk-iam-sasl-signer-js": "^1.0.3",
+    "bson": "^7.3.4",
+    "c8": "12.0.0",
+    "compress-utils": "^0.12.4",
+    "google-auth-library": "^11.4.0",
+    "hyparquet": "^1.35.1",
+    "hyparquet-compressors": "^1.1.5",
+    "hyparquet-writer": "^0.18.9",
+    "hysnappy": "^1.1.1",
+    "iceberg-typescript": ">=0.8.0",
+    "jsdom": "29.1.1",
+    "lzo1x": "^1.0.1",
+    "mongodb": "^7.10.0",
+    "mssql": "^12.8.4",
+    "mysql2": "^3.26.6",
+    "node-xlsx": "^0.25.0",
+    "oracledb": "^26.1.0",
+    "pg": "^8.23.1",
+    "pg-cursor": "^2.22.1",
+    "pg-logical-replication": "^2.6.0",
+    "postgres-array": "^2.0.0",
+    "snowflake-sdk": "^3.5.0",
+    "ssh2": "^1.17.0",
+    "typescript": "^7.0.2",
+    "yauzl": "^3.4.0"
+  },
+  "overrides": {
+    "@mapbox/node-pre-gyp": {
+      "tar": "^7.5.16"
+    },
+    "basic-ftp": "^6.2.6",
+    "tar": "^8.1.8"
+  },
+  "peerDependencies": {
     "@aws-sdk/client-dynamodb": "^3.1189.0",
     "@aws-sdk/client-s3": "^3.1189.0",
     "@aws-sdk/client-sts": "^3.1189.0",
@@ -356,8 +435,11 @@
     "@aws-sdk/lib-storage": "^3.1189.0",
     "@azure/storage-blob": "^12.34.0",
     "@clickhouse/client": "^1.26.0",
+    "@confluentinc/kafka-javascript": "^1.11.1",
     "@databricks/sql": "^2.4.0",
+    "@duckdb/node-api": "^2.0.1-r.1",
     "@google-cloud/bigquery": "^9.7.1",
+    "@google-cloud/pubsub": "^6.5.0",
     "@google-cloud/storage": ">=9.1.0",
     "@types/node-fetch": "^2.6.13",
     "@types/node-int64": ">=0.4.0",
@@ -365,18 +447,11 @@
     "@types/ssh2": "^1.15.6",
     "@types/thrift": ">=0.10.0",
     "@vlasky/zongji": "^0.9.0",
-    "ajv": "^8.17.1",
-    "ajv-formats": "^3.0.1",
-    "any-ascii": "^0.3.3",
     "arrow-typescript": ">=0.1.0",
     "avsc": "^5.7.9",
     "aws-msk-iam-sasl-signer-js": "^1.0.3",
-    "better-sqlite3": "^13.2.0",
     "bson": "^7.3.4",
     "compress-utils": "^0.12.4",
-    "cron-parser": "^5.10.7",
-    "fast-xml-parser": "^5.12.1",
-    "fflate": "^0.8.4",
     "google-auth-library": "^11.4.0",
     "hyparquet": "^1.35.1",
     "hyparquet-compressors": "^1.1.5",
@@ -395,46 +470,136 @@
     "postgres-array": "^2.0.0",
     "snowflake-sdk": "^3.5.0",
     "ssh2": "^1.17.0",
-    "stream-json": "^3.9.0",
-    "undici": "^7.30.5",
-    "yaml": "^2.9.1",
     "yauzl": "^3.4.0"
   },
-  "devDependencies": {
-    "@google-cloud/pubsub": "^6.5.0",
-    "@babel/parser": ">=7.29.21",
-    "@confluentinc/kafka-javascript": "^1.11.1",
-    "@duckdb/node-api": "^2.0.1-r.1",
-    "@types/better-sqlite3": "^9.6.0",
-    "@types/mssql": "^12.3.2",
-    "@types/node": "^24.10.1",
-    "@types/oracledb": "^26.0.1",
-    "@types/pg-cursor": "^2.7.2",
-    "@types/yauzl": "^3.4.0",
-    "c8": "12.0.0",
-    "jsdom": "29.1.1",
-    "typescript": "^7.0.2"
-  },
-  "overrides": {
-    "@mapbox/node-pre-gyp": {
-      "tar": "^7.5.16"
-    },
-    "basic-ftp": "^6.2.6",
-    "tar": "^8.1.8"
-  },
-  "peerDependencies": {
-    "@google-cloud/pubsub": "^6.5.0",
-    "@confluentinc/kafka-javascript": "^1.11.1",
-    "@duckdb/node-api": "^2.0.1-r.1"
-  },
   "peerDependenciesMeta": {
-    "@google-cloud/pubsub": {
+    "@aws-sdk/client-dynamodb": {
+      "optional": true
+    },
+    "@aws-sdk/client-s3": {
+      "optional": true
+    },
+    "@aws-sdk/client-sts": {
+      "optional": true
+    },
+    "@aws-sdk/credential-provider-node": {
+      "optional": true
+    },
+    "@aws-sdk/lib-storage": {
+      "optional": true
+    },
+    "@azure/storage-blob": {
+      "optional": true
+    },
+    "@clickhouse/client": {
       "optional": true
     },
     "@confluentinc/kafka-javascript": {
       "optional": true
     },
+    "@databricks/sql": {
+      "optional": true
+    },
     "@duckdb/node-api": {
+      "optional": true
+    },
+    "@google-cloud/bigquery": {
+      "optional": true
+    },
+    "@google-cloud/pubsub": {
+      "optional": true
+    },
+    "@google-cloud/storage": {
+      "optional": true
+    },
+    "@types/node-fetch": {
+      "optional": true
+    },
+    "@types/node-int64": {
+      "optional": true
+    },
+    "@types/pg": {
+      "optional": true
+    },
+    "@types/ssh2": {
+      "optional": true
+    },
+    "@types/thrift": {
+      "optional": true
+    },
+    "@vlasky/zongji": {
+      "optional": true
+    },
+    "arrow-typescript": {
+      "optional": true
+    },
+    "avsc": {
+      "optional": true
+    },
+    "aws-msk-iam-sasl-signer-js": {
+      "optional": true
+    },
+    "bson": {
+      "optional": true
+    },
+    "compress-utils": {
+      "optional": true
+    },
+    "google-auth-library": {
+      "optional": true
+    },
+    "hyparquet": {
+      "optional": true
+    },
+    "hyparquet-compressors": {
+      "optional": true
+    },
+    "hyparquet-writer": {
+      "optional": true
+    },
+    "hysnappy": {
+      "optional": true
+    },
+    "iceberg-typescript": {
+      "optional": true
+    },
+    "lzo1x": {
+      "optional": true
+    },
+    "mongodb": {
+      "optional": true
+    },
+    "mssql": {
+      "optional": true
+    },
+    "mysql2": {
+      "optional": true
+    },
+    "node-xlsx": {
+      "optional": true
+    },
+    "oracledb": {
+      "optional": true
+    },
+    "pg": {
+      "optional": true
+    },
+    "pg-cursor": {
+      "optional": true
+    },
+    "pg-logical-replication": {
+      "optional": true
+    },
+    "postgres-array": {
+      "optional": true
+    },
+    "snowflake-sdk": {
+      "optional": true
+    },
+    "ssh2": {
+      "optional": true
+    },
+    "yauzl": {
       "optional": true
     }
   }

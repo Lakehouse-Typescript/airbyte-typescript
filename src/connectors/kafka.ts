@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import avro from 'avsc';
 import type { KafkaJS as KafkaClientTypes, RdKafka as NativeKafkaTypes } from '@confluentinc/kafka-javascript';
 import { ConfigurationError, SyncError } from '../core/errors.js';
+import { connectorDriverError } from '../runtime/drivers.js';
 import { setJsonProperty } from '../core/json-value.js';
 import { ConnectorStateManager } from '../core/state-manager.js';
 import { stateEnvelope } from '../protocol/messages.js';
@@ -28,6 +29,10 @@ const maxSchemaRegistryResponseBytes = 16 * 1024 * 1024;
 const maxSchemaRegistryGraphResponseBytes = 64 * 1024 * 1024;
 const maxSchemaRegistryReferenceCount = 512;
 const maxSchemaRegistryReferenceDepth = 64;
+
+function loadKafkaDriver() {
+  return import('@confluentinc/kafka-javascript').catch(connectorDriverError('kafka'));
+}
 
 interface KafkaProtocolConfiguration {
   securityProtocol: 'PLAINTEXT' | 'SASL_PLAINTEXT' | 'SASL_SSL';
@@ -263,7 +268,7 @@ export class KafkaSource implements AirbyteSource {
     let admin: KafkaClientTypes.Admin | undefined;
     try {
       const settings = parseKafkaSourceConfiguration(config);
-      const { KafkaJS } = await import('@confluentinc/kafka-javascript');
+      const { KafkaJS } = await loadKafkaDriver();
       const client = new KafkaJS.Kafka(kafkaGlobalConfiguration(settings, settings.clientId));
       admin = client.admin();
       await admin.connect();
@@ -290,7 +295,7 @@ export class KafkaSource implements AirbyteSource {
   async discover(config: JsonObject, signal?: AbortSignal): Promise<AirbyteCatalog> {
     throwIfAborted(signal);
     const settings = parseKafkaSourceConfiguration(config);
-    const { KafkaJS } = await import('@confluentinc/kafka-javascript');
+    const { KafkaJS } = await loadKafkaDriver();
     const admin = new KafkaJS.Kafka(kafkaGlobalConfiguration(settings, settings.clientId)).admin();
     await admin.connect();
     try {
@@ -374,7 +379,7 @@ async function* readKafkaPartitions(
   if (manual) {
     for (const stream of selected) initialAssignedOffset(stream, stateManager, settings);
   }
-  const { RdKafka } = await import('@confluentinc/kafka-javascript');
+  const { RdKafka } = await loadKafkaDriver();
   if (settings.autoOffsetReset === 'latest' && (!settings.enableAutoCommit || manual || settings.groupId === undefined)) {
     const initialOffsets = await kafkaInitialLatestOffsets(settings, selected, stateManager, offsets, signal);
     for (const { stream, partition, offset } of initialOffsets) {
@@ -574,7 +579,7 @@ async function kafkaInitialLatestOffsets(
   const pending = selected.filter((stream) => stream.manualPartition === undefined
     || stateManager.getStreamState(stream.name, stream.namespace).offset === undefined);
   if (pending.length === 0) return [];
-  const { KafkaJS } = await import('@confluentinc/kafka-javascript');
+  const { KafkaJS } = await loadKafkaDriver();
   const admin = new KafkaJS.Kafka(kafkaGlobalConfiguration(settings, settings.clientId)).admin();
   const result: Array<{ stream: KafkaConfiguredStream; partition: number; offset: string }> = [];
   await admin.connect();
@@ -614,7 +619,7 @@ export class KafkaDestination implements AirbyteDestination {
     let producer: KafkaClientTypes.Producer | undefined;
     try {
       const settings = parseKafkaDestinationConfiguration(config);
-      const { KafkaJS } = await import('@confluentinc/kafka-javascript');
+      const { KafkaJS } = await loadKafkaDriver();
       producer = new KafkaJS.Kafka(kafkaGlobalConfiguration(settings, settings.clientId)).producer(
         kafkaProducerConfiguration(settings),
       );
@@ -658,7 +663,7 @@ export class KafkaDestination implements AirbyteDestination {
       }
     }
 
-    const { KafkaJS } = await import('@confluentinc/kafka-javascript');
+    const { KafkaJS } = await loadKafkaDriver();
     const producer = new KafkaJS.Kafka(kafkaGlobalConfiguration(settings, settings.clientId)).producer(
       kafkaProducerConfiguration(settings),
     );
@@ -1011,7 +1016,7 @@ function kafkaGlobalConfiguration(
   if (mechanism === 'AWS_MSK_IAM') {
     const region = awsRegionFromBootstrap(settings.bootstrapServers);
     global['oauthbearer_token_refresh_cb'] = async () => {
-      const signer = await import('aws-msk-iam-sasl-signer-js');
+      const signer = await import('aws-msk-iam-sasl-signer-js').catch(connectorDriverError('kafka'));
       const token = jaas.awsProfileName !== undefined
         ? await signer.generateAuthTokenFromProfile({ region, awsProfileName: jaas.awsProfileName })
         : jaas.awsRoleArn !== undefined

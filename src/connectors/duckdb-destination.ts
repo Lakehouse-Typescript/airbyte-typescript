@@ -153,8 +153,9 @@ export class DuckDbDestination implements AirbyteDestination {
       const result = await opened.connection.run('SELECT 1');
       result.closeSync();
       return { status: 'SUCCEEDED' };
-    } catch {
+    } catch (error) {
       if (signal?.aborted) throw abortReason(signal);
+      if (error instanceof ConfigurationError) return { status: 'FAILED', message: error.message };
       return { status: 'FAILED', message: 'DuckDB could not open the configured database for writing' };
     } finally {
       closeDatabase(opened);

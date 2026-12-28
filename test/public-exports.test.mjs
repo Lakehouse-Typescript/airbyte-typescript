@@ -19,6 +19,7 @@ test('the package exposes its documented entry points and declarations', async (
   assert.equal(api.AIRBYTE_PROTOCOL_VERSION, '0.19.0');
   assert.equal(typeof api.runSourceActor, 'function');
   assert.equal(typeof api.runLocalSync, 'function');
-  assert.equal(typeof api.ControlPlaneService, 'function');
+  assert.equal(typeof (await import('airbyte-typescript/control-plane')).ControlPlaneService, 'function');
+  assert.equal((await import('airbyte-typescript/all')).runLocalSync, api.runLocalSync);
   assert.equal(api.JsonlFileSource, (await import('airbyte-typescript/connectors/jsonl-file')).JsonlFileSource);
 });

@@ -4,6 +4,21 @@
 
 The CLI installs as `airbyte`, `airbyte-ts` and `airbyte-typescript`. Syncs accept Airbyte Protocol versions from `0.0.0` through `0.19.0`, with `0.2.0` as the default.
 
+## Install connector drivers
+
+The package root exports the protocol, runtime, engine, state, registry, JSONL, CSV and SQLite APIs. Each built-in source and destination has its own driver list. Run `npx airbyte drivers source postgres` or `npx airbyte drivers destination gcs` for an install command, then run that command in the application directory. The list covers additional formats and SSH tunnels where supported.
+
+```ts
+import { connectorDrivers, loadConnector } from 'airbyte-typescript';
+console.log(connectorDrivers('postgres', 'source'));
+const source = await loadConnector('postgres', 'source');
+console.log(await source.spec());
+```
+
+For projects migrating from the combined root, move connector imports to the entry points shown in the examples below. Use `airbyte-typescript/control-plane` with `npm install pg @types/pg` for the combined store API. The local SQLite service starts with `npx airbyte serve` from the base install. For the standalone file reader, install `avsc hyparquet hyparquet-compressors yauzl node-xlsx arrow-typescript` and import `airbyte-typescript/connectors/file-based`.
+
+To keep the complete set of classes together, run `npx airbyte drivers all`, install the packages it lists and change the import path to `airbyte-typescript/all`. The CLI prints install commands for review. Your package manager controls installation and lockfiles.
+
 ## Checkpoints and concurrent writers
 
 Keep one state type per checkpoint file. Each line holds an Airbyte state object or a `STATE` envelope. For `STREAM` checkpoints, the runtime resumes each stream from its latest entry. For `GLOBAL` or `LEGACY` checkpoints, it uses the latest snapshot. The runtime checks the state type before starting the sync and reports the file path and line of any message that needs correction.
@@ -743,7 +758,7 @@ When upgrading from a checkpoint with a time watermark, untracked files are read
 Each stream selects files with either `urls` or `globs`. HTTPS and SFTP readers accept explicit URLs; local, Amazon S3, Google Cloud Storage, Azure Blob Storage, and Google Drive readers use globs.
 
 ```ts
-import { FileBasedSource, LocalFileStreamReader } from 'airbyte-typescript';
+import { FileBasedSource, LocalFileStreamReader } from 'airbyte-typescript/connectors/file-based';
 
 export const source = new FileBasedSource({
   reader: new LocalFileStreamReader('./data'),
@@ -822,7 +837,7 @@ Feather files use the `feather` format and support column projection with `reade
 For HTTPS files, create the source with the HTTPS reader and configure each stream with explicit URLs. An optional `user_agent` value is sent with metadata and file requests:
 
 ```ts
-import { FileBasedSource, HttpsFileStreamReader } from 'airbyte-typescript';
+import { FileBasedSource, HttpsFileStreamReader } from 'airbyte-typescript/connectors/file-based';
 
 export const source = new FileBasedSource({ reader: new HttpsFileStreamReader() });
 ```
@@ -843,7 +858,7 @@ export const source = new FileBasedSource({ reader: new HttpsFileStreamReader() 
 For Amazon S3, use `S3FileSource` to list objects under a bucket and optional prefix, then select each stream's files with `globs`:
 
 ```ts
-import { S3FileSource } from 'airbyte-typescript';
+import { S3FileSource } from 'airbyte-typescript/connectors/s3-file';
 
 export const source = new S3FileSource();
 ```
@@ -875,7 +890,7 @@ The default authentication uses the AWS SDK credential chain, including environm
 The built-in `s3` source accepts Airbyte's stream configuration, reads CSV, JSON Lines, Avro, and Parquet objects, and tracks file changes for incremental syncs. It accepts IAM user credentials, an IAM role, or the AWS SDK credential chain. File patterns can include `**` to match objects throughout a bucket:
 
 ```ts
-import { S3Source } from 'airbyte-typescript';
+import { S3Source } from 'airbyte-typescript/connectors/s3-source';
 
 export const source = new S3Source();
 ```
@@ -924,7 +939,7 @@ To copy objects as raw files, set `delivery_method.delivery_type` to `use_file_t
 For Amazon S3 output, use `S3Destination` to write each configured stream to its own object path. It supports CSV, JSON Lines, Avro, and Parquet, with append and overwrite sync modes and format-specific compression codecs:
 
 ```ts
-import { S3Destination } from 'airbyte-typescript';
+import { S3Destination } from 'airbyte-typescript/connectors/s3';
 
 export const destination = new S3Destination();
 ```
@@ -948,7 +963,7 @@ S3 and GCS filename templates include `{part_number}` to distinguish files withi
 For Google Cloud Storage output, use `GcsDestination` to write each configured stream to its own object path. It supports CSV, JSON Lines, Avro, and Parquet, append and overwrite sync modes, and the same path, filename, compression, and generation settings as the S3 destination:
 
 ```ts
-import { GcsDestination } from 'airbyte-typescript';
+import { GcsDestination } from 'airbyte-typescript/connectors/gcs';
 
 export const destination = new GcsDestination();
 ```
@@ -975,7 +990,7 @@ airbyte sync --source jsonl-file --source-config source.json \\
 For Azure Blob Storage output, use `AzureBlobDestination` to write each configured stream into its own container path. It supports CSV, JSON Lines, Avro, and Parquet with append and overwrite sync modes:
 
 ```ts
-import { AzureBlobDestination } from 'airbyte-typescript';
+import { AzureBlobDestination } from 'airbyte-typescript/connectors/azure-blob';
 
 export const destination = new AzureBlobDestination();
 ```
@@ -1000,7 +1015,7 @@ Use `azure-blob` as the destination name in CLI syncs.
 For SFTP output, use `SftpDestination` to write each configured stream into its own remote directory. It supports CSV, JSON Lines, Avro, and Parquet with append and overwrite sync modes. Password authentication, OpenSSH private keys, SSH agent authentication, and optional SHA-256 host-key pinning are available:
 
 ```ts
-import { SftpDestination } from 'airbyte-typescript';
+import { SftpDestination } from 'airbyte-typescript/connectors/sftp';
 
 export const destination = new SftpDestination();
 ```
@@ -1023,7 +1038,7 @@ Use `sftp` as the destination name in CLI syncs.
 For Amazon Redshift input, use `RedshiftSource` to discover accessible tables and views in selected schemas. Configure a cursor for any stream that should support incremental reads:
 
 ```ts
-import { RedshiftSource } from 'airbyte-typescript';
+import { RedshiftSource } from 'airbyte-typescript/connectors/redshift-source';
 
 export const source = new RedshiftSource();
 ```
@@ -1049,7 +1064,7 @@ Catalog streams retain schema and table names separately. When names contain dot
 For Amazon Redshift output, use `RedshiftDestination` to load typed stream columns with append, overwrite, or append-dedup sync modes:
 
 ```ts
-import { RedshiftDestination } from 'airbyte-typescript';
+import { RedshiftDestination } from 'airbyte-typescript/connectors/redshift';
 
 export const destination = new RedshiftDestination();
 ```
@@ -1079,7 +1094,7 @@ Append-dedup applies records in input order using the configured or source-defin
 Use `ClickHouseSource` to discover tables in a database and stream full-refresh or cursor-based incremental reads over ClickHouse's HTTP interface:
 
 ```ts
-import { ClickHouseSource } from 'airbyte-typescript';
+import { ClickHouseSource } from 'airbyte-typescript/connectors/clickhouse';
 
 export const source = new ClickHouseSource();
 ```
@@ -1101,7 +1116,7 @@ export const source = new ClickHouseSource();
 The destination creates typed tables and supports append, overwrite, and append-dedup syncs. Append-dedup uses `ReplacingMergeTree`; queries that need immediate deduplicated results can use `FINAL`:
 
 ```ts
-import { ClickHouseDestination } from 'airbyte-typescript';
+import { ClickHouseDestination } from 'airbyte-typescript/connectors/clickhouse';
 
 export const destination = new ClickHouseDestination();
 ```
@@ -1158,7 +1173,7 @@ Use `DatabricksDestination` to load typed Delta tables in Unity Catalog. Namespa
 Append-dedup applies CDC delete and truncate markers in arrival order. Partial updates preserve omitted fields and apply explicit nulls. Full-refresh append-dedup publishes the latest values per key as a replacement table. Configured generation IDs are stored in `_airbyte_generation_id`, and minimum generation IDs remove older rows. Use Databricks SQL or Runtime 12.2 LTS or later for [Delta MERGE](https://docs.databricks.com/aws/en/sql/language-manual/delta-merge-into) generation cleanup.
 
 ```ts
-import { DatabricksDestination } from 'airbyte-typescript';
+import { DatabricksDestination } from 'airbyte-typescript/connectors/databricks';
 
 export const destination = new DatabricksDestination();
 ```
@@ -1187,7 +1202,7 @@ OAuth service-principal authentication is recommended. Personal access token aut
 For Google Cloud Storage, use `GcsFileSource` to list objects under a bucket and optional prefix, then select files with stream `globs`:
 
 ```ts
-import { GcsFileSource } from 'airbyte-typescript';
+import { GcsFileSource } from 'airbyte-typescript/connectors/gcs-file';
 
 export const source = new GcsFileSource();
 ```
@@ -1212,7 +1227,7 @@ The default authentication uses Google Application Default Credentials, includin
 For Azure Blob Storage, use `AzureBlobFileSource` and provide the storage account and container. Public containers use anonymous access by default; private containers support a shared key or SAS token:
 
 ```ts
-import { AzureBlobFileSource } from 'airbyte-typescript';
+import { AzureBlobFileSource } from 'airbyte-typescript/connectors/azure-blob-file';
 
 export const source = new AzureBlobFileSource();
 ```
@@ -2026,6 +2041,16 @@ airbyte sync --source jsonl-file --source-config source.json \
 
 Append-dedup streams use the configured primary key. For existing tables, full-refresh overwrite and append-dedup publish through a staging branch.
 
+Use `"object_mode": "struct"` on a new destination table to query nested fields directly.
+For example, declare `customer` as an object with a string property named `city` and query
+`SELECT customer.city FROM orders`. Objects in lists use the same mapping. Field names,
+required properties and nullable values follow the stream schema at each level.
+Declare all incoming properties before syncing. A further optional property can be added
+on the next sync. The destination checks for undeclared fields before writing each record.
+
+The default `"object_mode": "json"` preserves existing JSON text columns. Struct mode
+also keeps free-form objects, mixed-type values and containers beyond 32 levels as JSON text.
+
 For an incremental `append_dedup` replica, set `"cdc_mode": "current_state"` in the destination configuration.
 Declare `_ab_cdc_deleted_at` and `_ab_cdc_truncate` in the stream schema to apply those operations.
 A populated deletion timestamp removes the keyed row. A true truncate marker clears the stream and can arrive
@@ -2460,12 +2485,12 @@ Use a connector module path with `airbyte actor source ./dist/source.js spec`, o
 The HTTP source kit provides request authentication, pagination hooks, response extraction, retry handling, and incremental cursor checkpoints. Define streams as TypeScript values and export the source instance from your connector module:
 
 ```ts
+import { AIRBYTE_PROTOCOL_VERSION } from 'airbyte-typescript';
 import {
-  AIRBYTE_PROTOCOL_VERSION,
   ApiKeyAuthenticator,
   HttpApiSource,
   HttpStream,
-} from 'airbyte-typescript';
+} from 'airbyte-typescript/connectors/http';
 
 const customers = new HttpStream({
   name: 'customers',
@@ -2530,7 +2555,7 @@ Declarative error handlers support exponential and constant backoff, header-base
 Use `OAuth2Authenticator` for refresh-token or client-credentials grants. It requests form-encoded tokens, caches them per connector configuration, refreshes them before expiry, and coalesces concurrent refreshes. Set `onTokenRefreshed` to persist updated refresh tokens for providers that rotate them:
 
 ```ts
-import { OAuth2Authenticator } from 'airbyte-typescript';
+import { OAuth2Authenticator } from 'airbyte-typescript/connectors/http';
 
 const authenticator = new OAuth2Authenticator({
   tokenUrl: 'https://auth.example.com/oauth/token',

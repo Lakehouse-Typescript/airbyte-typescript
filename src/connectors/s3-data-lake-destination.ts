@@ -47,15 +47,16 @@ interface DestinationSettings {
   defaultNamespace: string[];
   mainBranchName: string;
   normalizeColumnNames: boolean;
+  structObjects: boolean;
   flushBatchSizeMb: number;
   currentState: boolean;
 }
 
-interface ValueMapping {
-  type: TypeDefinition;
-  kind: 'primitive' | 'json' | 'list';
-  element?: ValueMapping;
-}
+type ValueMapping = { type: TypeDefinition } & (
+  | { kind: 'primitive' | 'json' }
+  | { kind: 'list'; element: ValueMapping }
+  | { kind: 'struct'; fields: FieldMapping[]; names: Set<string> }
+);
 
 interface FieldMapping {
   sourceName: string;
@@ -209,6 +210,10 @@ const destinationSpecification: ConnectorSpecification = {
       default_namespace: { type: 'string', minLength: 1, default: 'default', title: 'Default Namespace' },
       main_branch_name: { type: 'string', minLength: 1, default: 'main', title: 'Main Branch Name' },
       normalize_column_names: { type: 'boolean', default: false, title: 'Normalize Column Names' },
+      object_mode: {
+        type: 'string', enum: ['json', 'struct'], default: 'json', title: 'Nested Objects',
+        description: 'Use struct to write declared object properties as queryable Iceberg fields, including objects in lists.',
+      },
       cdc_mode: {
         type: 'string', enum: ['preserve', 'current_state'], default: 'preserve', title: 'CDC Mode',
         description: 'Apply declared delete and truncate markers in incremental append-dedup syncs with current_state.',
@@ -486,10 +491,7 @@ async function createStreamPlans(
     seen.add(tableKey);
     const fields = createFieldMappings(configured, settings);
     const primaryKey = configuredPrimaryKey(configured, fields, mode);
-    const schemaFields: FieldDefinition[] = fields.map((field) => (
-      field.required ? required(field.targetName, field.value.type) : optional(field.targetName, field.value.type)
-    ));
-    const schema = defineSchema(schemaFields, { identifierFields: primaryKey });
+    const schema = defineSchema(icebergFields(fields), { identifierFields: primaryKey });
     for (let index = 1; index <= identifier.namespace.length; index += 1) {
       const namespace = identifier.namespace.slice(0, index);
       if (!await catalog.namespaceExists(namespace)) {
@@ -590,6 +592,22 @@ function createFieldMappings(
 ): FieldMapping[] {
   const schema = configured.stream.json_schema;
   const properties = objectValue(schema.properties, `schema for ${configured.stream.name}`) ?? {};
+  const fields = objectFields(schema, properties, settings, 0);
+  if (fields.length === 0) {
+    throw new ConfigurationError(`S3 Data Lake stream ${configured.stream.name} has no top-level schema fields`);
+  }
+  return fields;
+}
+
+function icebergFields(fields: FieldMapping[]): FieldDefinition[] {
+  return fields.map((field) => (
+    field.required ? required(field.targetName, field.value.type) : optional(field.targetName, field.value.type)
+  ));
+}
+
+function objectFields(
+  schema: JsonObject, properties: JsonObject, settings: DestinationSettings, depth: number,
+): FieldMapping[] {
   const requiredNames = new Set(Array.isArray(schema.required)
     ? schema.required.filter((value): value is string => typeof value === 'string')
     : []);
@@ -608,7 +626,7 @@ function createFieldMappings(
     return {
       sourceName,
       targetName,
-      value: mapSchemaType(fieldSchema, false, 0),
+      value: mapSchemaType(fieldSchema, settings, depth),
       required: requiredNames.has(sourceName) && !nullable,
       nullable,
     };
@@ -618,25 +636,31 @@ function createFieldMappings(
       throw new ConfigurationError(`S3 Data Lake field ${field.sourceName} has an empty Iceberg name`);
     }
   }
-  if (fields.length === 0) {
-    throw new ConfigurationError(`S3 Data Lake stream ${configured.stream.name} has no top-level schema fields`);
-  }
   return fields;
 }
 
-function mapSchemaType(schema: JsonObject, primaryKey: boolean, depth: number): ValueMapping {
+function mapSchemaType(schema: JsonObject, settings: DestinationSettings, depth: number): ValueMapping {
   const rawTypes = schemaTypes(schema.type).filter((type) => type !== 'null');
   if (rawTypes.length > 1 || rawTypes.length === 0) return { type: 'string', kind: 'json' };
   const rawType = rawTypes[0];
   const airbyteType = stringValue(schema.airbyte_type) ?? stringValue(schema['x-airbyte-type']);
-  if (rawType === 'object') return { type: 'string', kind: 'json' };
+  const depthLimit = settings.structObjects ? 32 : 3;
+  if (rawType === 'object') {
+    const properties = settings.structObjects && depth < depthLimit
+      ? objectValue(schema.properties, 'nested object properties') : undefined;
+    if (!properties || Object.keys(properties).length === 0) return { type: 'string', kind: 'json' };
+    const fields = objectFields(schema, properties, settings, depth + 1);
+    return {
+      type: { type: 'struct', fields: icebergFields(fields) },
+      kind: 'struct', fields, names: new Set(Object.keys(properties)),
+    };
+  }
   if (rawType === 'array') {
     const itemSchema = objectValue(schema.items, 'array item schema');
-    if (itemSchema === undefined || depth >= 3) return { type: 'string', kind: 'json' };
-    const element = mapSchemaType(itemSchema, false, depth + 1);
+    if (itemSchema === undefined || depth >= depthLimit) return { type: 'string', kind: 'json' };
+    const element = mapSchemaType(itemSchema, settings, depth + 1);
     return { type: { type: 'list', element: element.type, elementRequired: false }, kind: 'list', element };
   }
-  if (primaryKey && rawType === 'number') return { type: 'string', kind: 'primitive' };
   if (airbyteType === 'date') return { type: 'date', kind: 'primitive' };
   if (airbyteType === 'time_with_timezone' || airbyteType === 'time_without_timezone') {
     return { type: 'time', kind: 'primitive' };
@@ -716,11 +740,25 @@ function mapRecord(
 function mapValue(value: JsonValue, mapping: ValueMapping, isPrimaryKey: boolean): unknown {
   if (value === null) return null;
   if (mapping.kind === 'json') return JSON.stringify(value);
+  if (mapping.kind === 'struct') {
+    if (typeof value !== 'object' || Array.isArray(value)) {
+      throw new SyncError('S3 Data Lake expected a nested object matching its declared schema');
+    }
+    for (const key of Object.keys(value)) {
+      if (!mapping.names.has(key)) throw new SyncError(`S3 Data Lake found an undeclared nested field: ${key}`);
+    }
+    for (const field of mapping.fields) {
+      if (field.required && getJsonProperty(value, field.sourceName) == null) {
+        throw new SyncError(`S3 Data Lake requires nested field ${field.sourceName}`);
+      }
+    }
+    return mapRecord(value, mapping.fields, []);
+  }
   if (mapping.kind === 'list') {
-    if (!Array.isArray(value) || mapping.element === undefined) {
+    if (!Array.isArray(value)) {
       throw new SyncError('S3 Data Lake received a value that does not match its declared array schema');
     }
-    return value.map((entry) => mapValue(entry, mapping.element as ValueMapping, false));
+    return value.map((entry) => mapValue(entry, mapping.element, false));
   }
   if (mapping.type === 'long' && typeof value === 'number') {
     if (!Number.isSafeInteger(value)) throw new SyncError('S3 Data Lake integer values must be safe integers');
@@ -1118,6 +1156,9 @@ function parseDestinationSettings(config: JsonObject): DestinationSettings {
   const defaultNamespace = splitNamespace(optionalString(config.default_namespace, 'default_namespace') ?? 'default');
   const mainBranchName = optionalString(config.main_branch_name, 'main_branch_name') ?? 'main';
   const normalizeColumnNames = config.normalize_column_names === true;
+  if (config.object_mode !== undefined && config.object_mode !== 'json' && config.object_mode !== 'struct') {
+    throw new ConfigurationError('Configuration field object_mode must be json or struct');
+  }
   if (config.cdc_mode !== undefined && config.cdc_mode !== 'preserve' && config.cdc_mode !== 'current_state') {
     throw new ConfigurationError('Configuration field cdc_mode must be preserve or current_state');
   }
@@ -1145,6 +1186,7 @@ function parseDestinationSettings(config: JsonObject): DestinationSettings {
     defaultNamespace,
     mainBranchName,
     normalizeColumnNames,
+    structObjects: config.object_mode === 'struct',
     currentState: config.cdc_mode === 'current_state',
     flushBatchSizeMb,
   };

@@ -1,7 +1,7 @@
+import { rethrowDriverError } from '../runtime/drivers.js';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { createConnection, createServer, isIP, Socket } from 'node:net';
 import type { AddressInfo, Server } from 'node:net';
-import { Client } from 'ssh2';
 import type { Channel, ConnectConfig, SyncHostVerifier } from 'ssh2';
 import { ConfigurationError } from '../core/errors.js';
 import type { JsonObject } from '../protocol/types.js';
@@ -110,6 +110,8 @@ export async function openSshDatabaseTunnel(
   if (settings === undefined) return undefined;
   throwIfAborted(signal);
 
+  const { Client } = await import('ssh2').catch((error) => rethrowDriverError(error, ['ssh2', '@types/ssh2']));
+  throwIfAborted(signal);
   const client = new Client();
   const sockets = new Set<Socket>();
   const channels = new Set<Channel>();

@@ -8,6 +8,7 @@ import { mkdtemp, rm, writeFile, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ConfigurationError, SyncError } from '../core/errors.js';
+import { connectorDriverError } from '../runtime/drivers.js';
 import { getJsonProperty } from '../core/json-value.js';
 import { projectAirbyteRecordData } from '../protocol/record-schema.js';
 import { AIRBYTE_PROTOCOL_VERSION } from '../protocol/types.js';
@@ -382,7 +383,9 @@ async function openDatabricksConnection(
   clientFactory: (() => DBSQLClient) | undefined,
   signal?: AbortSignal,
 ): Promise<DatabricksConnection> {
-  const client = clientFactory ? clientFactory() : new (await import('@databricks/sql')).DBSQLClient();
+  const client = clientFactory
+    ? clientFactory()
+    : new (await import('@databricks/sql').catch(connectorDriverError('databricks', 'destination'))).DBSQLClient();
   let session: DatabricksSession | undefined;
   let closePromise: Promise<void> | undefined;
   const close = (): Promise<void> => {
