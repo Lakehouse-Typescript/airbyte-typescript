@@ -42,6 +42,7 @@ import type {
   JsonValue,
 } from '../protocol/types.js';
 import { CsvRowParser } from './csv-file.js';
+import { checkedAvroChunks, compileAvroReader } from './avro-reader.js';
 
 export const FILE_CURSOR_FIELD = '_ab_source_file_last_modified';
 export const FILE_URL_FIELD = '_ab_source_file_url';
@@ -1646,12 +1647,15 @@ class AvroFileParser implements FileBasedParser {
 
   async *parseRecords(context: FileBasedParserContext): AsyncGenerator<JsonObject> {
     this.validateOptions(readerOptions(context.streamConfig));
-    const input = Readable.from(await context.reader.openFile(
-      context.configuration,
-      context.file,
-      context.signal,
-    ));
-    const decoder = input.pipe(new avro.streams.BlockDecoder());
+    const stop = new AbortController();
+    const signal = context.signal ? AbortSignal.any([context.signal, stop.signal]) : stop.signal;
+    const chunks = await context.reader.openFile(context.configuration, context.file, signal);
+    const compression = fileCompression(context.file, compressionOptions(context.streamConfig));
+    const input = Readable.from(checkedAvroChunks(chunks, compression === 'none' ? context.file.sizeBytes : undefined));
+    const decoder = new avro.streams.BlockDecoder({ parseHook: compileAvroReader });
+    const reading = pipeline(input, decoder, { signal });
+    // The iterator can be suspended at a yield when the input fails.
+    void reading.catch(() => undefined);
     try {
       for await (const value of decoder) {
         throwIfAborted(context.signal);
@@ -1660,10 +1664,15 @@ class AvroFileParser implements FileBasedParser {
         }
         yield toJsonObject(value, safeFileUri(context.file.uri));
       }
+      await reading;
+      throwIfAborted(context.signal);
     } catch (error) {
       throwIfAborted(context.signal);
-      if (error instanceof SyntaxError) throw error;
+      if (error instanceof SyntaxError || error instanceof ConfigurationError) throw error;
       throw new SyntaxError(`Could not parse Avro records from ${safeFileUri(context.file.uri)}`, { cause: error });
+    } finally {
+      stop.abort();
+      await reading.catch(() => undefined);
     }
   }
 

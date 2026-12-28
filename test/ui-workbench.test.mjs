@@ -358,10 +358,11 @@ test('workbench manages actors, connections, tags and settings through the contr
   click('[data-action="manage-declarative-sources"]');
   await waitFor(() => document.querySelector('[data-action="delete-declarative-source"]'), 'definition list');
   click('[data-action="delete-declarative-source"]');
-  await waitFor(() => contains('#modal', 'No definitions yet') || !document.querySelector('[data-action="delete-declarative-source"]'), 'deleted definition');
+  await waitFor(() => contains('#modal', 'No declarative sources yet'), 'deleted definition');
   click('[data-modal-close]');
 
   click('[data-page="settings"]');
+  await waitFor(() => document.querySelector('#main-content h1'), 'settings after workspace refresh');
   assert.equal(find('#main-content h1').textContent, 'Settings');
   assert.ok(document.querySelector('[data-form="save-notifications"]'));
   find('[name="success-url"]').value = 'https://example.com/airbyte-events';

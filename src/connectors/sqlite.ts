@@ -10,6 +10,7 @@ import { ConfigurationError } from '../core/errors.js';
 import { ConnectorStateManager } from '../core/state-manager.js';
 import { stateEnvelope } from '../protocol/messages.js';
 import { projectAirbyteRecordData } from '../protocol/record-schema.js';
+import { schemaTypeNames } from '../protocol/schema-fields.js';
 import { AIRBYTE_PROTOCOL_VERSION } from '../protocol/types.js';
 import type {
   AirbyteCatalog,
@@ -192,6 +193,15 @@ export class SqliteSource implements AirbyteSource {
           throw new ConfigurationError(`SQLite stream ${tableName} must use its configured cursor field ${cursorField}`);
         }
         const declaredTypes = new Map(sourceTableColumns(database, tableName).map((column) => [column.name, column.type]));
+        const numberOnly = new Set<string>();
+        const schema = configured.stream.json_schema;
+        if (isObject(schema.properties)) {
+          for (const [name, type] of declaredTypes) {
+            if (sourceColumnType(type) !== 'numeric' || !Object.hasOwn(schema.properties, name)) continue;
+            const types = schemaTypeNames(schema.properties[name], schema);
+            if (types?.includes('number') && !types.includes('string')) numberOnly.add(name);
+          }
+        }
         const streamState = configured.sync_mode === 'incremental'
           ? stateManager.getStreamState(tableName, configured.stream.namespace)
           : {};
@@ -231,12 +241,16 @@ export class SqliteSource implements AirbyteSource {
             }
             latestCursor = currentCursor;
           }
-          const data = Object.fromEntries(
-            Object.entries(rowValues).map(([key, value]) => [
-              key,
-              sqliteValueToJson(value, declaredTypes.get(key)),
-            ]),
-          ) as JsonObject;
+          const data = Object.fromEntries(Object.entries(rowValues).map(([key, value]) => {
+            const json = sqliteValueToJson(value, declaredTypes.get(key));
+            // A saved number-only catalog would route this exact integer through REAL.
+            if (typeof value === 'bigint' && typeof json === 'string' && numberOnly.has(key)) {
+              throw new ConfigurationError(
+                `SQLite column ${tableName}.${key} needs number and string types to preserve large integers. Rediscover the stream and refresh its catalog.`,
+              );
+            }
+            return [key, json];
+          })) as JsonObject;
           yield {
             type: 'RECORD',
             record: {
@@ -570,23 +584,28 @@ function cursorStateValue(value: SqliteCursor): JsonValue {
   return Number.isSafeInteger(number) ? number : { sqlite_integer: value.toString() };
 }
 
+function sourceColumnType(declaration: string) {
+  const type = declaration.trim().toUpperCase();
+  if (type === '' || type === 'ANY') return 'flexible';
+  if (type.includes('BOOL')) return 'boolean';
+  // SQLite checks these affinity markers in order, including in compound type names.
+  if (type.includes('INT')) return 'integer';
+  if (/CHAR|CLOB|TEXT/u.test(type)) return 'string';
+  if (type.includes('BLOB')) return 'binary';
+  if (/REAL|FLOA|DOUB/u.test(type)) return 'number';
+  return type.includes('NUM') || /\bDECIMAL\b/u.test(type) ? 'numeric' : 'string';
+}
+
 function schemaForColumn(column: SqliteColumn, nullable: boolean): JsonObject {
-  const affinity = column.type.trim().toUpperCase();
-  if (affinity === '' || affinity === 'ANY') {
+  const type = sourceColumnType(column.type);
+  if (type === 'flexible' || type === 'numeric') {
     return { type: ['number', 'string', ...(nullable ? ['null'] : [])] };
   }
-  const type = affinity.includes('BOOL')
-    ? 'boolean'
-    : affinity.includes('INT')
-    ? 'integer'
-    : affinity.includes('REAL') || affinity.includes('FLOA') || affinity.includes('DOUB') || affinity.includes('NUM')
-      ? 'number'
-      : 'string';
-  const types = type === 'integer' ? [type, 'string'] : [type];
+  const types = type === 'integer' ? [type, 'string'] : [type === 'binary' ? 'string' : type];
   if (nullable) types.push('null');
   return {
-    type: types.length === 1 ? type : types,
-    ...(affinity.includes('BLOB') ? { contentEncoding: 'base64' } : {}),
+    type: types.length === 1 ? types[0]! : types,
+    ...(type === 'binary' ? { contentEncoding: 'base64' } : {}),
   };
 }
 

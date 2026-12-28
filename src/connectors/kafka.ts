@@ -11,6 +11,7 @@ import { projectAirbyteRecordData } from '../protocol/record-schema.js';
 import { AIRBYTE_PROTOCOL_VERSION } from '../protocol/types.js';
 import { assertSecureApiUrl } from './secure-api-url.js';
 import { parseKafkaJsonRecord } from './kafka-json.js';
+import { compileAvroReader } from './avro-reader.js';
 import type {
   AirbyteCatalog,
   AirbyteConnectionStatus,
@@ -377,11 +378,16 @@ async function* readKafkaPartitions(
   const offsets = new Map(resumeOffsets.map(({ topic, partition, offset }) =>
     [kafkaPartitionKey(topic, partition), Number(offset)]));
   if (manual) {
-    for (const stream of selected) initialAssignedOffset(stream, stateManager, settings);
+    for (const stream of selected) {
+      const offset = initialAssignedOffset(stream, stateManager, settings);
+      if (offset >= 0) offsets.set(kafkaPartitionKey(stream.topic, stream.manualPartition!), offset);
+    }
   }
   const { RdKafka } = await loadKafkaDriver();
-  if (settings.autoOffsetReset === 'latest' && (!settings.enableAutoCommit || manual || settings.groupId === undefined)) {
-    const initialOffsets = await kafkaInitialLatestOffsets(settings, selected, stateManager, offsets, signal);
+  const startLatest = settings.autoOffsetReset === 'latest'
+    && (!settings.enableAutoCommit || manual || settings.groupId === undefined);
+  if (startLatest || offsets.size) {
+    const initialOffsets = await kafkaStartingOffsets(settings, selected, offsets, startLatest, signal);
     for (const { stream, partition, offset } of initialOffsets) {
       offsets.set(kafkaPartitionKey(stream.topic, partition), Number(offset));
       advanceKafkaStreamState(stateManager, stream, partition, offset);
@@ -569,36 +575,55 @@ async function* readKafkaPartitions(
   }
 }
 
-async function kafkaInitialLatestOffsets(
+async function kafkaStartingOffsets(
   settings: KafkaSourceConfiguration,
   selected: KafkaConfiguredStream[],
-  stateManager: ConnectorStateManager,
   savedOffsets: Map<string, number>,
+  startLatest: boolean,
   signal?: AbortSignal,
 ): Promise<Array<{ stream: KafkaConfiguredStream; partition: number; offset: string }>> {
-  const pending = selected.filter((stream) => stream.manualPartition === undefined
-    || stateManager.getStreamState(stream.name, stream.namespace).offset === undefined);
-  if (pending.length === 0) return [];
+  // A native consumer can keep polling an expired offset until the request
+  // timeout. Check saved positions before emitting any records or new state.
+  const pending = new Set(savedOffsets.keys());
+  const byTopic = new Map<string, Map<number | undefined, KafkaConfiguredStream>>();
+  for (const stream of selected) {
+    let streams = byTopic.get(stream.topic);
+    if (!streams) {
+      streams = new Map();
+      byTopic.set(stream.topic, streams);
+    }
+    streams.set(stream.manualPartition, stream);
+  }
   const { KafkaJS } = await loadKafkaDriver();
   const admin = new KafkaJS.Kafka(kafkaGlobalConfiguration(settings, settings.clientId)).admin();
   const result: Array<{ stream: KafkaConfiguredStream; partition: number; offset: string }> = [];
   await admin.connect();
   try {
-    for (const topic of new Set(pending.map((stream) => stream.topic))) {
+    for (const [topic, streams] of byTopic) {
       throwIfAborted(signal);
       // The consumer reads committed messages, so use the last stable offset.
       const partitions = await admin.fetchTopicOffsets(topic, {
         timeout: settings.requestTimeoutMs, isolationLevel: KafkaJS.IsolationLevel.READ_COMMITTED,
       });
-      for (const stream of pending.filter((item) => item.topic === topic)) {
-        for (const { partition, high } of partitions) {
-          if ((stream.manualPartition !== undefined && stream.manualPartition !== partition)
-            || savedOffsets.has(kafkaPartitionKey(topic, partition))) continue;
-          result.push({ stream, partition, offset: kafkaResumeOffset(high, stream.name) });
-        }
+      for (const { partition, low, high } of partitions) {
+        const stream = streams.get(partition) ?? streams.get(undefined);
+        if (!stream) continue;
+        const key = kafkaPartitionKey(topic, partition);
+        const saved = savedOffsets.get(key);
+        if (saved !== undefined) {
+          if (BigInt(saved) < BigInt(low) || BigInt(saved) > BigInt(high)) {
+            throw new ConfigurationError(
+              `Kafka offset ${saved} for ${topic}:${partition} is outside the available range [${low}, ${high}]`,
+            );
+          }
+          pending.delete(key);
+        } else if (startLatest) result.push({ stream, partition, offset: kafkaResumeOffset(high, stream.name) });
       }
     }
     throwIfAborted(signal);
+    if (pending.size) {
+      throw new ConfigurationError(`Kafka offset refers to a missing partition: ${pending.values().next().value}`);
+    }
     return result;
   } finally {
     await admin.disconnect();
@@ -1290,7 +1315,7 @@ async function loadAvroType(
   };
   const root = await fetchSchemaById(registryUrl, schemaId, settings, budget, signal);
   await addSchemaReferences(registryUrl, root.references ?? [], settings, registry, budget, 1, signal);
-  return avro.Type.forSchema(parseSchema(root.schema), { registry: objectRegistry(registry) });
+  return compileAvroReader(parseSchema(root.schema), objectRegistry(registry));
 }
 
 async function addSchemaReferences(
@@ -1314,7 +1339,7 @@ async function addSchemaReferences(
     budget.seenReferences.add(key);
     const referred = await fetchSchemaBySubject(baseUrl, reference.subject, reference.version, settings, budget, signal);
     await addSchemaReferences(baseUrl, referred.references ?? [], settings, registry, budget, depth + 1, signal);
-    avro.Type.forSchema(parseSchema(referred.schema), { registry: objectRegistry(registry) });
+    compileAvroReader(parseSchema(referred.schema), objectRegistry(registry));
   }
 }
 

@@ -737,6 +737,8 @@ Grant the token record-read, comment-read, and base-schema access scopes require
 
 `FileBasedSource` combines a file reader with format parsers. The built-in local reader supports path globs, and `HttpsFileStreamReader` reads files from HTTPS URLs. CSV, JSON, JSON Lines, Avro, Excel, Excel Binary Workbook, fixed-width, Feather, YAML, and Parquet parsers infer stream schemas and checkpoint file changes during incremental syncs.
 
+Avro files and [Kafka Avro messages](#sync-kafka-topics) preserve signed 64-bit `long` values. Safe integers stay JSON numbers. Larger magnitudes use exact decimal strings, such as `"9007199254740993"`. Use `BigInt(row.id)` for integer arithmetic across both representations.
+
 Schema discovery leaves the item type open for sampled empty arrays. It describes nested values up to 32 levels and leaves deeper values open.
 
 Local reads verify file metadata before and after streaming. HTTPS reads use available ETags and modification times to verify downloads and byte ranges. If a file changes during a read, retry the sync to pick up its latest version.
@@ -1280,7 +1282,9 @@ YAML files can contain a record object, an array of records, or multiple YAML do
 
 SQLite discovery includes generated columns and exposes user tables and virtual tables as streams. Primary keys are advertised when SQLite guarantees non-null values for every key column. Use separate persistent database files for the source, destination, and CLI checkpoint.
 
-Untyped and `ANY` columns advertise numeric and text values. SQLite destinations preserve both using untyped columns or `STRICT ANY` columns. Existing destination columns for these values need compatible affinity. Staged refreshes publish new columns and key indexes with the refreshed data.
+Untyped and `ANY` columns and numeric declarations such as `NUMERIC`, `NUMBER` and `DECIMAL` advertise both numbers and strings. SQLite destinations use untyped columns or `ANY` columns in `STRICT` tables. Fractions stay numeric, and large integers such as `9007199254740993` keep their exact digits as text. Staged refreshes publish new columns and key indexes with the refreshed data.
+
+When upgrading a stream with numeric declarations, rediscover the source and refresh the configured catalog. For an older `REAL` or `TEXT` target, back up the table and run a full refresh with `overwrite` or `append_dedup` to rebuild it from the original source. Verify the row count and key values, then resume incremental syncs.
 
 For staged append-dedup refreshes, SQLite, PostgreSQL, and MySQL preserve existing values for fields omitted from an update. An explicit `null` updates the field to null. SQLite and PostgreSQL publish newly discovered fields with the refreshed data.
 
@@ -1412,6 +1416,8 @@ Set `dynamodb_endpoint` when connecting to DynamoDB Local or another compatible 
 
 PostgreSQL append-dedup requires unique, non-null keys in an existing destination table. If duplicates are present, resolve them before syncing. The destination preserves the existing rows while reporting the conflict.
 
+During a staged refresh, an update keeps omitted fields and applies explicit nulls. A delete followed by an insert for the same key starts a fresh row. PostgreSQL applies destination defaults to omitted fields on each new row, even when another row supplies those fields. Grant the destination role `TEMPORARY` on the database for staged CDC deletes. The destination publishes the changes together before acknowledging the checkpoint.
+
 The destination checks schema, table, and column names against the server's identifier byte limit before using them. Give each stream a distinct destination schema and table name.
 
 For source tables or schemas containing dots, use quoted names such as `"sales.region"."orders"` in `table_names` and `cursor_fields`. Ordinary `schema.table` names remain supported when they identify one stream.
@@ -1514,7 +1520,9 @@ airbyte sync --source postgres --source-config postgres-source.json \
 
 ## Sync MySQL databases
 
-The MySQL `append_dedup` destination applies CDC delete and truncate markers. A truncate clears the current rows and preserves records that follow it. During a staged refresh, the change is published with the refreshed data.
+For MySQL `append_dedup`, declare `_ab_cdc_deleted_at` in the stream schema to enable CDC deletes and truncates. Declare just `_ab_cdc_truncate` to enable truncation alone. Open streams store other fields as ordinary data, including marker names outside the enabled set.
+
+Partial updates preserve omitted values. After a delete, a new row with the same key starts fresh. A truncate clears earlier rows and keeps records that follow it. Staged refreshes publish these changes together with the refreshed rows. Grant the destination `CREATE TEMPORARY TABLES` on the destination database for staged CDC deletes.
 
 The MySQL CDC source emits truncate markers for standard `TRUNCATE [TABLE]` statements. Start a new snapshot when the source reports an ambiguous target.
 
@@ -1878,6 +1886,8 @@ Install the connector driver alongside `airbyte-typescript` with `npm install @c
 
 The built-in Kafka source reads JSON values or Confluent-framed Avro values, with optional Schema Registry credentials and schema references. JSON messages are checked for UTF-8 and number precision before their offsets advance. Store high-precision JSON values as strings to retain them in records. Select partitions with `assign` or match topics with a regular expression using `subscribe`. Stream checkpoints preserve the next offset for each partition. With `enable_auto_commit` disabled, partitions without a checkpoint start according to `auto_offset_reset`, even when a group ID is configured. A latest start records the initial offsets even when the topic is idle. When enabled, Kafka also commits consumer-group offsets independently. The per-sync message limit includes tombstones. Broker connections support plaintext, SASL, OAuth bearer, Kerberos, and AWS MSK IAM authentication.
 
+When resuming, the source checks saved offsets against the retained range for each partition. The range includes the next offset after the final committed message. If retention has moved past a checkpoint, the error identifies the topic, partition, saved offset and available range. Restore the missing records from an archive before starting a new checkpoint at the first retained offset.
+
 The source waits for each assigned partition to reach its current end before counting idle polls. This also applies to manually assigned partitions. The request timeout bounds periods without progress while catching up. Once caught up, `polling_time` and `repeated_calls` control when an idle sync finishes.
 
 `kafka-source.json`:
@@ -1901,6 +1911,8 @@ The source waits for each assigned partition to reach its current end before cou
 ```
 
 For Avro, set `MessageFormat.deserialization_type` to `AVRO`, then provide `schema_registry_url` and optional `schema_registry_username` and `schema_registry_password`. `deserialization_strategy` accepts `TopicNameStrategy`, `RecordNameStrategy`, or `TopicRecordNameStrategy`.
+
+Kafka preserves Avro `long` values in the root schema and its references. Values from `-9007199254740991` through `9007199254740991` stay JSON numbers. Values outside that range arrive as decimal strings.
 
 The Kafka destination appends JSON records to a fixed topic or a topic rendered from `{namespace}` and `{stream}`. Each message has an Airbyte ID key and an envelope containing `_airbyte_ab_id`, `_airbyte_emitted_at`, `_airbyte_data`, and `_airbyte_stream`. Producer durability, idempotence, compression, batching, and socket settings are configurable. Use `acks: "all"` for broker-confirmed delivery before forwarding checkpoints.
 

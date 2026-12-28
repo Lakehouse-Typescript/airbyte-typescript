@@ -22,7 +22,6 @@ import type {
 import type { Connection as MysqlPromiseConnection } from 'mysql2/promise';
 import { ConfigurationError, SyncError } from '../core/errors.js';
 import { ConnectorStateManager } from '../core/state-manager.js';
-import { needsStagedRecordBaseline } from '../core/staged-record.js';
 import { stateEnvelope } from '../protocol/messages.js';
 import { projectAirbyteRecordData } from '../protocol/record-schema.js';
 import { AIRBYTE_PROTOCOL_VERSION } from '../protocol/types.js';
@@ -98,7 +97,10 @@ interface MysqlDestinationTable {
   writeTable: string;
   overwrite: boolean;
   stagedGenerationMerge: boolean;
+  acceptsDeletes: boolean;
+  acceptsTruncate: boolean;
   cdcTruncated: boolean;
+  deletedKeys?: string;
   deduplicate: boolean;
   primaryKey: string[];
   generationId: number;
@@ -107,6 +109,7 @@ interface MysqlDestinationTable {
   knownColumns: Set<string>;
   stagedColumnTypes: Map<string, string>;
   stagedTargetColumns: Set<string>;
+  stagedWriteColumns: Set<string>;
   propertySchemas: Record<string, JsonObject>;
 }
 
@@ -1397,20 +1400,19 @@ export class MysqlDestination implements AirbyteDestination {
       try {
         for (const entry of entries) {
           throwIfAborted(signal);
-          if (entry.table.deduplicate && entry.data._ab_cdc_truncate === true) {
+          if (entry.table.acceptsTruncate && entry.data._ab_cdc_truncate === true) {
             await client.promise.query(
               `DELETE FROM ${qualifiedIdentifier({ database: entry.table.database, name: entry.table.writeTable })}`,
             );
             if (entry.table.stagedGenerationMerge) entry.table.cdcTruncated = true;
             continue;
           }
-          if (entry.table.stagedGenerationMerge && !entry.table.cdcTruncated
-            && needsStagedRecordBaseline(entry.data, entry.table.knownColumns)) {
-            await seedMysqlStage(client, entry.table, entry.data);
-          }
-          if (entry.table.deduplicate && isCdcTombstone(entry.data) && !entry.table.stagedGenerationMerge) {
+          if (entry.table.acceptsDeletes && isCdcTombstone(entry.data)) {
             await deleteDeduplicatedRecord(client, entry.table, entry.data);
           } else {
+            if (entry.table.stagedGenerationMerge && !entry.table.cdcTruncated) {
+              await seedMysqlStage(client, entry.table, entry.data);
+            }
             await insertRecord(client, entry.table, entry.data);
           }
         }
@@ -1434,12 +1436,7 @@ export class MysqlDestination implements AirbyteDestination {
           await ensureUniqueKey(client, table.database, table.writeTable, table.primaryKey, signal);
           if (!table.overwrite && table.minimumGenerationId > 0
             && await hasOlderGeneration(client, table, signal)) {
-            table.stagedTargetColumns = new Set(table.knownColumns);
-            table.writeTable = temporaryTableName();
-            table.stagedGenerationMerge = true;
-            table.knownColumns = new Set<string>();
-            await createOrUpdateTable(client, table, signal);
-            await ensureUniqueKey(client, table.database, table.writeTable, table.primaryKey, signal);
+            await createMysqlStage(client, table);
           }
         }
       }
@@ -1938,9 +1935,10 @@ async function buildDestinationTables(
     usedNames.add(key);
     const deduplicate = configured.destination_sync_mode === 'append_dedup';
     const propertySchemas = schemaProperties(configured.stream.json_schema);
+    const acceptsDeletes = deduplicate && Object.hasOwn(propertySchemas, '_ab_cdc_deleted_at');
     for (const fieldName of Object.keys(propertySchemas)) assertMysqlIdentifier(fieldName, 'column name');
     const primaryKey = deduplicate ? configuredPrimaryKey(configured, propertySchemas) : [];
-    if (deduplicate && Object.hasOwn(propertySchemas, '_airbyte_generation_id')) {
+    if (deduplicate && Object.keys(propertySchemas).some((name) => name.toLowerCase() === '_airbyte_generation_id')) {
       throw new ConfigurationError(`Stream ${configured.stream.name} uses the reserved column _airbyte_generation_id`);
     }
     const overwrite = configured.destination_sync_mode === 'overwrite'
@@ -1964,6 +1962,8 @@ async function buildDestinationTables(
       writeTable,
       overwrite,
       stagedGenerationMerge: false,
+      acceptsDeletes,
+      acceptsTruncate: acceptsDeletes || (deduplicate && Object.hasOwn(propertySchemas, '_ab_cdc_truncate')),
       cdcTruncated: false,
       deduplicate,
       primaryKey,
@@ -1973,6 +1973,7 @@ async function buildDestinationTables(
       knownColumns,
       stagedColumnTypes: new Map(),
       stagedTargetColumns: new Set(),
+      stagedWriteColumns: new Set(),
       propertySchemas,
     });
   }
@@ -2097,6 +2098,22 @@ async function hasOlderGeneration(
   return rows.length > 0;
 }
 
+async function createMysqlStage(client: MysqlClient, table: MysqlDestinationTable): Promise<void> {
+  table.writeTable = temporaryTableName();
+  table.stagedGenerationMerge = true;
+  table.stagedTargetColumns = new Set(table.knownColumns);
+  table.stagedWriteColumns = new Set([...Object.keys(table.propertySchemas), '_airbyte_generation_id']);
+  // A later batch may supply an open-schema column that an earlier partial update omitted.
+  // Mirror the original types and key collations, then publish only the stream's columns.
+  const columns = [...table.stagedTargetColumns].map(quoteIdentifier).join(', ');
+  const keys = table.primaryKey.map(quoteIdentifier).join(', ');
+  const stage = qualifiedIdentifier({ database: table.database, name: table.writeTable });
+  const target = qualifiedIdentifier({ database: table.database, name: table.targetTable });
+  await client.promise.query(
+    `CREATE TABLE ${stage} (PRIMARY KEY (${keys})) ENGINE=InnoDB AS SELECT ${columns} FROM ${target} WHERE FALSE`,
+  );
+}
+
 async function mergeDeduplicatedStage(client: MysqlClient, table: MysqlDestinationTable): Promise<void> {
   if (table.stagedColumnTypes.size > 0) {
     const targetColumns = await listDestinationColumns(client, table.database, table.targetTable);
@@ -2105,7 +2122,7 @@ async function mergeDeduplicatedStage(client: MysqlClient, table: MysqlDestinati
       await client.promise.query(`ALTER TABLE ${qualifiedIdentifier({ database: table.database, name: table.targetTable })} ADD COLUMN ${quoteIdentifier(name)} ${type}`);
     }
   }
-  const columns = [...table.knownColumns];
+  const columns = [...table.stagedWriteColumns];
   const names = columns.map(quoteIdentifier).join(', ');
   const updates = columns
     .filter((column) => !table.primaryKey.includes(column))
@@ -2115,19 +2132,15 @@ async function mergeDeduplicatedStage(client: MysqlClient, table: MysqlDestinati
   try {
     const target = qualifiedIdentifier({ database: table.database, name: table.targetTable });
     const stage = qualifiedIdentifier({ database: table.database, name: table.writeTable });
-    const hasDeletes = table.knownColumns.has('_ab_cdc_deleted_at');
     if (table.cdcTruncated) {
       await client.promise.query(`DELETE FROM ${target}`);
-    } else if (hasDeletes) {
-      const match = table.primaryKey.map((key) => `target.${quoteIdentifier(key)} = staged.${quoteIdentifier(key)}`).join(' AND ');
-      await client.promise.query(
-        `DELETE target FROM ${target} AS target JOIN ${stage} AS staged ON ${match}
-         WHERE staged.${quoteIdentifier('_ab_cdc_deleted_at')} IS NOT NULL`,
-      );
+    } else if (table.deletedKeys) {
+      const keys = table.primaryKey.map(quoteIdentifier).join(', ');
+      await client.promise.query(`DELETE target FROM ${target} AS target JOIN ${table.deletedKeys} AS deleted USING (${keys})`);
     }
     await client.promise.query(
       `INSERT INTO ${target} (${names})
-       SELECT ${names} FROM ${stage}${hasDeletes ? ` WHERE ${quoteIdentifier('_ab_cdc_deleted_at')} IS NULL` : ''}
+       SELECT ${names} FROM ${stage}
        ON DUPLICATE KEY UPDATE ${updates.join(', ')}`,
     );
     await client.promise.query(
@@ -2190,6 +2203,10 @@ async function ensureColumns(
   data: JsonObject,
 ): Promise<void> {
   for (const [name, value] of Object.entries(data)) {
+    if (table.deduplicate && name.toLowerCase() === '_airbyte_generation_id') {
+      throw new ConfigurationError(`Stream ${table.configured.stream.name} uses the reserved column _airbyte_generation_id`);
+    }
+    if (table.stagedGenerationMerge) table.stagedWriteColumns.add(name);
     if (table.knownColumns.has(name)) continue;
     const schema = Object.hasOwn(table.propertySchemas, name) ? table.propertySchemas[name] ?? {} : inferSchema(value);
     await client.promise.query(
@@ -2206,22 +2223,29 @@ function selectStreamFields(data: JsonObject, schema: JsonObject): JsonObject {
 }
 
 async function seedMysqlStage(client: MysqlClient, table: MysqlDestinationTable, data: JsonObject): Promise<void> {
+  const columns = [...table.stagedTargetColumns];
+  if (columns.every((name) => Object.hasOwn(data, name) || name === '_airbyte_generation_id'
+    || (name === '_ab_cdc_truncate' && table.acceptsTruncate)
+    || (name === '_ab_cdc_deleted_at' && table.acceptsDeletes))) return;
   if (table.primaryKey.some((key) => getJsonProperty(data, key) == null)) return;
   const stage = qualifiedIdentifier({ database: table.database, name: table.writeTable });
   const target = qualifiedIdentifier({ database: table.database, name: table.targetTable });
   const predicate = table.primaryKey.map((key) => `${quoteIdentifier(key)} = ?`).join(' AND ');
   const values = table.primaryKey.map((key) => mysqlDestinationValue(getJsonProperty(data, key) ?? null, table.propertySchemas[key]));
   if ((await queryRows<RowDataPacket>(client, `SELECT 1 FROM ${stage} WHERE ${predicate} LIMIT 1`, values)).length > 0) return;
-  const columns = [...table.knownColumns].filter((name) => table.stagedTargetColumns.has(name));
   const names = columns.map(quoteIdentifier).join(', ');
   const selected = columns.map((name) => name === '_airbyte_generation_id'
     ? `COALESCE(${quoteIdentifier(name)}, 0)` : quoteIdentifier(name)).join(', ');
-  await client.promise.query(`INSERT INTO ${stage} (${names}) SELECT ${selected} FROM ${target} WHERE ${predicate}`, values);
+  let live = '';
+  if (table.deletedKeys) {
+    const match = table.primaryKey.map((key) => `target.${quoteIdentifier(key)} = deleted.${quoteIdentifier(key)}`).join(' AND ');
+    live = ` AND NOT EXISTS (SELECT 1 FROM ${table.deletedKeys} AS deleted WHERE ${match})`;
+  }
+  await client.promise.query(`INSERT INTO ${stage} (${names}) SELECT ${selected} FROM ${target} AS target WHERE ${predicate}${live}`, values);
 }
 
 async function insertRecord(client: MysqlClient, table: MysqlDestinationTable, data: JsonObject): Promise<void> {
-  const entries = Object.entries(table.stagedGenerationMerge && table.knownColumns.has('_ab_cdc_deleted_at')
-    && !Object.hasOwn(data, '_ab_cdc_deleted_at') ? { ...data, _ab_cdc_deleted_at: null } : data);
+  const entries = Object.entries(data);
   const columns = entries.length === 0 ? ['_airbyte_payload'] : entries.map(([name]) => name);
   const values: QueryValues[] = entries.length === 0
     ? [JSON.stringify(data)]
@@ -2261,11 +2285,25 @@ async function deleteDeduplicatedRecord(
     }
   }
   const predicate = table.primaryKey.map((key) => `${quoteIdentifier(key)} = ?`).join(' AND ');
-  const targetTable = table.stagedGenerationMerge ? table.targetTable : table.writeTable;
+  const values = table.primaryKey.map((key) => mysqlDestinationValue(data[key] ?? null, table.propertySchemas[key]));
+  const stage = qualifiedIdentifier({ database: table.database, name: table.writeTable });
+  await client.promise.query(`DELETE FROM ${stage} WHERE ${predicate}`, values);
+  if (!table.stagedGenerationMerge || table.cdcTruncated) return;
+
+  // A reinsert starts fresh, including target columns omitted from the entire refresh.
+  // Keep the deleted keys on this connection until the publication transaction.
+  const keys = table.primaryKey.map(quoteIdentifier).join(', ');
+  if (!table.deletedKeys) {
+    table.deletedKeys = qualifiedIdentifier({ database: table.database, name: table.writeTable + '_deletes' });
+    await client.promise.query(
+      `CREATE TEMPORARY TABLE ${table.deletedKeys} (PRIMARY KEY (${keys})) ENGINE=InnoDB AS SELECT ${keys} FROM ${stage} WHERE FALSE`,
+    );
+  }
+  const firstKey = quoteIdentifier(table.primaryKey[0]!);
   await client.promise.query(
-    `DELETE FROM ${qualifiedIdentifier({ database: table.database, name: targetTable })}
-     WHERE ${predicate}`,
-    table.primaryKey.map((key) => mysqlDestinationValue(getJsonProperty(data, key) ?? null, table.propertySchemas[key])),
+    `INSERT INTO ${table.deletedKeys} (${keys}) VALUES (${values.map(() => '?').join(', ')})
+     ON DUPLICATE KEY UPDATE ${firstKey} = ${firstKey}`,
+    values,
   );
 }
 

@@ -72,12 +72,15 @@ interface PostgresDestinationTable {
   deduplicate: boolean;
   cdc: boolean;
   cdcTruncated: boolean;
+  deletedKeys?: string;
   primaryKey: string[];
   generationId: number;
   minimumGenerationId: number;
   knownColumns: Set<string>;
   stagedColumnTypes: Map<string, string>;
   stagedTargetColumns: Set<string>;
+  stagedWriteColumns: Set<string>;
+  stagedDefaults?: { field: string; columns: Set<string> };
   propertySchemas: Record<string, JsonObject>;
 }
 
@@ -1701,10 +1704,6 @@ export class PostgresDestination implements AirbyteDestination {
       try {
         for (const entry of entries) {
           throwIfAborted(signal);
-          if (entry.table.stagedGenerationMerge && !entry.table.cdcTruncated
-            && needsStagedRecordBaseline(entry.data, entry.table.knownColumns)) {
-            await seedPostgresStage(client, entry.table, entry.data);
-          }
           await insertRecord(client, entry.table, entry.data);
         }
         await client.query('COMMIT');
@@ -1727,13 +1726,7 @@ export class PostgresDestination implements AirbyteDestination {
           await ensureUniqueIndex(client, { schema: table.schema, name: table.writeTable }, table.primaryKey, signal);
           if (!table.overwrite && table.minimumGenerationId > 0
             && await hasOlderGeneration(client, { schema: table.schema, name: table.targetTable }, table.minimumGenerationId)) {
-            table.stagedTargetColumns = new Set(table.knownColumns);
-            table.writeTable = temporaryTableName();
-            await validatePostgresIdentifiers(client, [table.writeTable]);
-            table.stagedGenerationMerge = true;
-            table.knownColumns = new Set<string>();
-            await createOrUpdateTable(client, table, signal);
-            await ensureUniqueIndex(client, { schema: table.schema, name: table.writeTable }, table.primaryKey, signal);
+            await createPostgresStage(client, table);
           }
         }
       }
@@ -2359,6 +2352,7 @@ async function buildDestinationTables(
       knownColumns,
       stagedColumnTypes: new Map(),
       stagedTargetColumns: new Set(),
+      stagedWriteColumns: new Set(),
       propertySchemas,
     });
   }
@@ -2541,6 +2535,33 @@ async function hasOlderGeneration(client: Client, relation: PostgresRelation, mi
   return result.rowCount !== 0;
 }
 
+async function createPostgresStage(client: Client, table: PostgresDestinationTable): Promise<void> {
+  table.writeTable = temporaryTableName();
+  await validatePostgresIdentifiers(client, [table.writeTable]);
+  table.stagedGenerationMerge = true;
+  table.stagedTargetColumns = new Set(table.knownColumns);
+  table.stagedWriteColumns = new Set([...Object.keys(table.propertySchemas), '_airbyte_generation_id']);
+  const target = qualifiedIdentifier({ schema: table.schema, name: table.targetTable });
+  const stage = qualifiedIdentifier({ schema: table.schema, name: table.writeTable });
+  // A later batch may mention an existing column that the first update omitted.
+  // Keep its type and baseline in the stage, and publish only stream fields.
+  const columns = [...table.stagedTargetColumns].map(quoteIdentifier);
+  const defaults = await client.query<{ column_name: string }>(
+    `SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2
+       AND column_name <> '_airbyte_generation_id' AND (column_default IS NOT NULL OR identity_generation = 'BY DEFAULT')`,
+    [table.schema, table.targetTable],
+  );
+  if (defaults.rows.length) {
+    // NULL identifies a copied baseline. For new rows, track explicit fields,
+    // including nulls, so defaults run only when the destination receives them.
+    const field = temporaryTableName();
+    table.stagedDefaults = { field, columns: new Set(defaults.rows.map(row => row.column_name)) };
+    columns.push(`NULL::jsonb AS ${quoteIdentifier(field)}`);
+  }
+  await client.query(`CREATE TABLE ${stage} AS SELECT ${columns.join(', ')} FROM ${target} WITH NO DATA`);
+  await client.query(`ALTER TABLE ${stage} ADD PRIMARY KEY (${table.primaryKey.map(quoteIdentifier).join(', ')})`);
+}
+
 async function mergeDeduplicatedStage(client: Client, table: PostgresDestinationTable): Promise<void> {
   if (table.stagedColumnTypes.size > 0) {
     const targetColumns = await listDestinationColumns(client, table.schema, table.targetTable);
@@ -2549,32 +2570,44 @@ async function mergeDeduplicatedStage(client: Client, table: PostgresDestination
       await client.query(`ALTER TABLE ${qualifiedIdentifier({ schema: table.schema, name: table.targetTable })} ADD COLUMN ${quoteIdentifier(name)} ${type}`);
     }
   }
-  const columns = [...table.knownColumns];
-  const names = columns.map(quoteIdentifier).join(', ');
-  const updates = columns
-    .filter((column) => !table.primaryKey.includes(column))
-    .map((column) => `${quoteIdentifier(column)} = EXCLUDED.${quoteIdentifier(column)}`);
-  if (updates.length === 0) throw new ConfigurationError('PostgreSQL append_dedup requires writable columns');
   const target = qualifiedIdentifier({ schema: table.schema, name: table.targetTable });
   const stage = qualifiedIdentifier({ schema: table.schema, name: table.writeTable });
   if (table.cdcTruncated) {
     await client.query(`DELETE FROM ${target}`);
-  } else if (table.cdc) {
+  } else if (table.deletedKeys) {
     const keyJoin = table.primaryKey
-      .map((column) => `target.${quoteIdentifier(column)} = staged.${quoteIdentifier(column)}`)
+      .map((column) => `target.${quoteIdentifier(column)} = deleted.${quoteIdentifier(column)}`)
       .join(' AND ');
     await client.query(
-      `DELETE FROM ${target} AS target
-       USING ${stage} AS staged
-       WHERE staged.${quoteIdentifier('_ab_cdc_deleted_at')} IS NOT NULL AND ${keyJoin}`,
+      `DELETE FROM ${target} AS target USING ${table.deletedKeys} AS deleted WHERE ${keyJoin}`,
     );
   }
-  await client.query(
-    `INSERT INTO ${target} (${names})
-     SELECT ${names} FROM ${stage}${table.cdc ? ` WHERE ${quoteIdentifier('_ab_cdc_deleted_at')} IS NULL` : ''}
-     ON CONFLICT (${table.primaryKey.map(quoteIdentifier).join(', ')})
-     DO UPDATE SET ${updates.join(', ')}`,
-  );
+  const defaults = table.stagedDefaults;
+  const field = defaults && quoteIdentifier(defaults.field);
+  const groups = field
+    ? (await client.query<{ supplied: JsonObject | null }>(`SELECT DISTINCT ${field} AS supplied FROM ${stage}`)).rows
+    : [{ supplied: null }];
+  for (const { supplied } of groups) {
+    const columns = [...table.stagedWriteColumns].filter(name =>
+      !defaults || supplied === null || !defaults.columns.has(name) || Object.hasOwn(supplied, name));
+    const updates = columns
+      .filter((column) => !table.primaryKey.includes(column))
+      .map((column) => `${quoteIdentifier(column)} = EXCLUDED.${quoteIdentifier(column)}`);
+    // Pass existing defaulted values through the INSERT without updating them.
+    // Otherwise even the conflict path would consume a sequence value.
+    if (defaults && supplied === null) {
+      for (const name of defaults.columns) if (!table.stagedWriteColumns.has(name)) columns.push(name);
+    }
+    const names = columns.map(quoteIdentifier).join(', ');
+    const where = field ? ` WHERE ${field} ${supplied === null ? 'IS NULL' : '= $1'}` : '';
+    await client.query(
+      `INSERT INTO ${target} (${names})
+       SELECT ${names} FROM ${stage}${where}
+       ON CONFLICT (${table.primaryKey.map(quoteIdentifier).join(', ')})
+       DO UPDATE SET ${updates.join(', ')}`,
+      supplied === null ? [] : [JSON.stringify(supplied)],
+    );
+  }
 }
 
 async function ensureColumns(
@@ -2601,32 +2634,38 @@ async function ensureColumns(
 }
 
 async function seedPostgresStage(client: Client, table: PostgresDestinationTable, data: JsonObject): Promise<void> {
-  if (table.primaryKey.some((key) => getJsonProperty(data, key) == null)) return;
-  const columns = [...table.knownColumns].filter((name) => table.stagedTargetColumns.has(name));
+  const columns = [...table.stagedTargetColumns];
+  if (columns.every((name) => Object.hasOwn(data, name) || name === '_airbyte_generation_id'
+    || (table.cdc && (name === '_ab_cdc_deleted_at' || name === '_ab_cdc_truncate')))) return;
   const names = columns.map(quoteIdentifier).join(', ');
   const selected = columns.map((name) => name === '_airbyte_generation_id'
     ? `COALESCE(${quoteIdentifier(name)}, 0)` : quoteIdentifier(name)).join(', ');
   const predicate = table.primaryKey.map((key, index) => `${quoteIdentifier(key)} = $${index + 1}`).join(' AND ');
   const values = table.primaryKey.map((key) => postgresValue(getJsonProperty(data, key) ?? null, table.propertySchemas[key]));
+  let live = '';
+  if (table.deletedKeys) {
+    const match = table.primaryKey.map((key) => `target.${quoteIdentifier(key)} = deleted.${quoteIdentifier(key)}`).join(' AND ');
+    live = ` AND NOT EXISTS (SELECT 1 FROM ${table.deletedKeys} AS deleted WHERE ${match})`;
+  }
   await client.query(
     `INSERT INTO ${qualifiedIdentifier({ schema: table.schema, name: table.writeTable })} (${names})
-     SELECT ${selected} FROM ${qualifiedIdentifier({ schema: table.schema, name: table.targetTable })}
-     WHERE ${predicate} ON CONFLICT (${table.primaryKey.map(quoteIdentifier).join(', ')}) DO NOTHING`,
+     SELECT ${selected} FROM ${qualifiedIdentifier({ schema: table.schema, name: table.targetTable })} AS target
+     WHERE ${predicate}${live} ON CONFLICT (${table.primaryKey.map(quoteIdentifier).join(', ')}) DO NOTHING`,
     values,
   );
 }
 
+function suppliedDefaults(defaults: NonNullable<PostgresDestinationTable['stagedDefaults']>, data: JsonObject): string {
+  return JSON.stringify(Object.fromEntries([...defaults.columns].filter(name => Object.hasOwn(data, name)).map(name => [name, true])));
+}
+
 async function insertRecord(client: Client, table: PostgresDestinationTable, data: JsonObject): Promise<void> {
   if (table.deduplicate && table.cdc && isPostgresCdcTruncate(data)) {
-    if (table.stagedGenerationMerge) {
-      await client.query(`DELETE FROM ${qualifiedIdentifier({ schema: table.schema, name: table.writeTable })}`);
-      table.cdcTruncated = true;
-    } else {
-      await client.query(`DELETE FROM ${qualifiedIdentifier({ schema: table.schema, name: table.writeTable })}`);
-    }
+    await client.query(`DELETE FROM ${qualifiedIdentifier({ schema: table.schema, name: table.writeTable })}`);
+    if (table.stagedGenerationMerge) table.cdcTruncated = true;
     return;
   }
-  if (table.deduplicate && table.cdc && isPostgresCdcTombstone(data) && !table.stagedGenerationMerge) {
+  if (table.deduplicate && table.cdc && isPostgresCdcTombstone(data)) {
     await deletePostgresDeduplicatedRecord(client, table, data);
     return;
   }
@@ -2636,14 +2675,17 @@ async function insertRecord(client: Client, table: PostgresDestinationTable, dat
         throw new ConfigurationError(`PostgreSQL append_dedup record is missing primary key ${key}`);
       }
     }
-    if (table.cdc && !isPostgresCdcTombstone(data)
+    if (table.stagedGenerationMerge) {
+      for (const name of Object.keys(data)) table.stagedWriteColumns.add(name);
+      if (!table.cdcTruncated) await seedPostgresStage(client, table, data);
+    }
+    if (table.cdc
       && needsStagedRecordBaseline(data, Object.keys(table.propertySchemas).filter((name) => !isCdcMetadata(name)))) {
       await updatePostgresPartialRecord(client, table, data);
       return;
     }
   }
-  const entries = Object.entries(table.stagedGenerationMerge && table.cdc && !Object.hasOwn(data, '_ab_cdc_deleted_at')
-    ? { ...data, _ab_cdc_deleted_at: null } : data);
+  const entries = Object.entries(data);
   const columns = entries.length === 0 ? ['_airbyte_payload'] : entries.map(([name]) => name);
   const values = entries.length === 0
     ? [JSON.stringify(data)]
@@ -2653,15 +2695,21 @@ async function insertRecord(client: Client, table: PostgresDestinationTable, dat
     columns.push('_airbyte_generation_id');
     values.push(table.generationId);
   }
+  if (table.stagedDefaults) {
+    columns.push(table.stagedDefaults.field);
+    values.push(suppliedDefaults(table.stagedDefaults, data));
+  }
   const placeholders = columns.map((_, index) => `$${index + 1}`).join(', ');
   const conflict = table.deduplicate
     ? ` ON CONFLICT (${table.primaryKey.map(quoteIdentifier).join(', ')}) DO UPDATE SET ${columns
       .filter((column) => !table.primaryKey.includes(column))
-      .map((column) => `${quoteIdentifier(column)} = EXCLUDED.${quoteIdentifier(column)}`)
+      .map((column) => column === table.stagedDefaults?.field
+        ? `${quoteIdentifier(column)} = staged.${quoteIdentifier(column)} || EXCLUDED.${quoteIdentifier(column)}`
+        : `${quoteIdentifier(column)} = EXCLUDED.${quoteIdentifier(column)}`)
       .join(', ')}`
     : '';
   await client.query(
-    `INSERT INTO ${qualifiedIdentifier({ schema: table.schema, name: table.writeTable })} (${columns.map(quoteIdentifier).join(', ')}) VALUES (${placeholders})${conflict}`,
+    `INSERT INTO ${qualifiedIdentifier({ schema: table.schema, name: table.writeTable })} AS staged (${columns.map(quoteIdentifier).join(', ')}) VALUES (${placeholders})${conflict}`,
     values,
   );
 }
@@ -2673,11 +2721,15 @@ async function updatePostgresPartialRecord(client: Client, table: PostgresDestin
     Object.hasOwn(table.propertySchemas, name) ? table.propertySchemas[name] : undefined));
   values.push(table.generationId);
   const assignments = columns.map((name, index) => `${quoteIdentifier(name)} = $${index + 1}`);
-  const predicate = table.primaryKey.map((key, index) => {
+  if (table.stagedDefaults) {
+    const field = quoteIdentifier(table.stagedDefaults.field);
+    values.push(suppliedDefaults(table.stagedDefaults, data));
+    assignments.push(`${field} = ${field} || $${values.length}::jsonb`);
+  }
+  const predicate = table.primaryKey.map((key) => {
     values.push(postgresValue(data[key] ?? null, table.propertySchemas[key]));
-    return `${quoteIdentifier(key)} = $${columns.length + index + 1}`;
+    return `${quoteIdentifier(key)} = $${values.length}`;
   });
-  if (table.stagedGenerationMerge) predicate.push(`${quoteIdentifier('_ab_cdc_deleted_at')} IS NULL`);
   const result = await client.query(
     `UPDATE ${qualifiedIdentifier({ schema: table.schema, name: table.writeTable })}
      SET ${assignments.join(', ')} WHERE ${predicate.join(' AND ')}`,
@@ -2700,11 +2752,23 @@ async function deletePostgresDeduplicatedRecord(
       throw new ConfigurationError(`PostgreSQL CDC delete record is missing primary key ${key}`);
     }
   }
-  const predicate = table.primaryKey.map((key) => `${quoteIdentifier(key)} = $${table.primaryKey.indexOf(key) + 1}`);
+  const predicate = table.primaryKey.map((key, index) => `${quoteIdentifier(key)} = $${index + 1}`);
+  const values = table.primaryKey.map((key) => postgresValue(data[key] ?? null, table.propertySchemas[key]));
+  const stage = qualifiedIdentifier({ schema: table.schema, name: table.writeTable });
+  await client.query(`DELETE FROM ${stage} WHERE ${predicate.join(' AND ')}`, values);
+  if (!table.stagedGenerationMerge || table.cdcTruncated) return;
+
+  // A later insert starts from the destination defaults, even for fields omitted
+  // throughout this refresh. Remember the delete until the publication transaction.
+  const keys = table.primaryKey.map(quoteIdentifier).join(', ');
+  if (!table.deletedKeys) {
+    table.deletedKeys = qualifiedIdentifier({ schema: 'pg_temp', name: table.writeTable });
+    await client.query(`CREATE TEMP TABLE ${table.deletedKeys} AS SELECT ${keys} FROM ${stage} WITH NO DATA`);
+    await client.query(`ALTER TABLE ${table.deletedKeys} ADD PRIMARY KEY (${keys})`);
+  }
   await client.query(
-    `DELETE FROM ${qualifiedIdentifier({ schema: table.schema, name: table.writeTable })}
-     WHERE ${predicate.join(' AND ')}`,
-    table.primaryKey.map((key) => postgresValue(data[key] ?? null, table.propertySchemas[key])),
+    `INSERT INTO ${table.deletedKeys} (${keys}) VALUES (${values.map((_, index) => `$${index + 1}`).join(', ')}) ON CONFLICT DO NOTHING`,
+    values,
   );
 }
 
