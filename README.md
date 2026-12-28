@@ -2,11 +2,11 @@
 
 Build Airbyte connectors in TypeScript and sync files, databases and APIs from Node.js. Use the CLI for local transfers or define an HTTP source in YAML. Each sync saves checkpoints as the destination confirms delivery.
 
-[`airbyte-typescript` on npm](https://www.npmjs.com/package/airbyte-typescript) · [Features](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/FEATURES.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs)
+Node.js 22.15+ · [`airbyte-typescript` on npm](https://www.npmjs.com/package/airbyte-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
 
 ## Quick start
 
-Use Node.js 22.15+ and a fresh directory. These commands create two JSON Lines records, configure a source and destination, and run a full refresh.
+Start in a fresh directory. These commands create two JSON Lines records, configure a source and destination, and run a full refresh.
 
 ```sh
 npm install airbyte-typescript
@@ -45,5 +45,3 @@ For an append workflow, [use incremental append mode](https://github.com/Lakehou
 - [Run the control plane](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md#run-the-control-plane) to manage jobs and connections.
 
 [Connector guide](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md) · [Development](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md#development)
-
-[Apache 2.0](LICENSE) · [NOTICE](NOTICE)

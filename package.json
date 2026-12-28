@@ -6,7 +6,7 @@
     "type": "git",
     "url": "git+https://github.com/Lakehouse-Typescript/airbyte-typescript.git"
   },
-  "homepage": "https://github.com/Lakehouse-Typescript/airbyte-typescript",
+  "homepage": "https://github.com/Lakehouse-Typescript/airbyte-typescript#readme",
   "bugs": {
     "url": "https://github.com/Lakehouse-Typescript/airbyte-typescript/issues"
   },
@@ -35,6 +35,8 @@
     "dist/",
     "!dist/**/*.map",
     "README.md",
+    "FEATURES.md",
+    "GUIDE.md",
     "LICENSE",
     "NOTICE",
     "spec/airbyte_protocol_v0.yaml",
