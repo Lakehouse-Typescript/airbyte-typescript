@@ -8,7 +8,6 @@ import { dirname, resolve } from 'node:path';
 import Database from 'better-sqlite3';
 import { ConfigurationError } from '../core/errors.js';
 import { ConnectorStateManager } from '../core/state-manager.js';
-import { needsStagedRecordBaseline } from '../core/staged-record.js';
 import { stateEnvelope } from '../protocol/messages.js';
 import { projectAirbyteRecordData } from '../protocol/record-schema.js';
 import { AIRBYTE_PROTOCOL_VERSION } from '../protocol/types.js';
@@ -103,8 +102,10 @@ interface DestinationStreamTable {
   overwrite: boolean;
   stagedGenerationMerge: boolean;
   deduplicate: boolean;
-  cdc: boolean;
+  acceptsDeletes: boolean;
+  acceptsTruncate: boolean;
   cdcTruncated: boolean;
+  deletedKeys?: string;
   primaryKey: string[];
   generationId: number;
   minimumGenerationId: number;
@@ -346,23 +347,15 @@ export class SqliteDestination implements AirbyteDestination {
         for (const entry of records) {
           throwIfAborted(signal);
           const table = entry.table;
-          if (table.stagedGenerationMerge && !table.cdcTruncated && !isCdcTruncate(entry.data)
-            && needsStagedRecordBaseline(entry.data, table.knownColumns)) {
-            seedSqliteStage(database, table, entry.data);
-          }
-          if (table.deduplicate && isCdcTruncate(entry.data)) {
-            if (table.overwrite) {
-              database.prepare(`DELETE FROM ${quoteIdentifier(table.writeTable)}`).run();
-            } else if (table.stagedGenerationMerge) {
-              database.prepare(`DELETE FROM ${quoteIdentifier(table.writeTable)}`).run();
-              table.cdcTruncated = true;
-            } else {
-              database.prepare(`DELETE FROM ${quoteIdentifier(table.writeTable)}`).run();
-            }
-          } else if (table.deduplicate && table.cdc && isCdcTombstone(entry.data)) {
-            if (table.stagedGenerationMerge) insertRecord(database, table, entry.data);
-            else deleteDeduplicatedRecord(database, table, entry.data);
+          if (table.acceptsTruncate && isCdcTruncate(entry.data)) {
+            database.prepare(`DELETE FROM ${quoteIdentifier(table.writeTable)}`).run();
+            if (table.stagedGenerationMerge) table.cdcTruncated = true;
+          } else if (table.acceptsDeletes && isCdcTombstone(entry.data)) {
+            deleteDeduplicatedRecord(database, table, entry.data);
           } else {
+            if (table.stagedGenerationMerge && !table.cdcTruncated) {
+              seedSqliteStage(database, table, entry.data);
+            }
             insertRecord(database, table, entry.data);
           }
         }
@@ -632,6 +625,7 @@ function buildDestinationTables(
       throw new ConfigurationError(`SQLite append_dedup stream ${configured.stream.name} uses the reserved column _airbyte_generation_id`);
     }
     const primaryKey = deduplicate ? configuredPrimaryKey(configured, propertySchemas) : [];
+    const acceptsDeletes = deduplicate && Object.hasOwn(propertySchemas, '_ab_cdc_deleted_at');
     const overwrite = configured.destination_sync_mode === 'overwrite'
       || deduplicate && configured.sync_mode === 'full_refresh';
     const generationId = nonNegativeInteger(configured.generation_id, 0, 'generation_id');
@@ -650,7 +644,8 @@ function buildDestinationTables(
       overwrite,
       stagedGenerationMerge: false,
       deduplicate,
-      cdc: Object.hasOwn(propertySchemas, '_ab_cdc_deleted_at'),
+      acceptsDeletes,
+      acceptsTruncate: acceptsDeletes || (deduplicate && Object.hasOwn(propertySchemas, '_ab_cdc_truncate')),
       cdcTruncated: false,
       primaryKey,
       generationId,
@@ -788,20 +783,14 @@ function mergeDeduplicatedStage(database: Database.Database, table: DestinationS
   ensureUniqueIndex(database, table, table.targetTable);
   if (table.cdcTruncated) {
     database.prepare(`DELETE FROM ${target}`).run();
-  } else if (table.cdc) {
-    const keyJoin = table.primaryKey
-      .map((column) => `target.${quoteIdentifier(column)} = staged.${quoteIdentifier(column)}`)
-      .join(' AND ');
-    database.prepare(
-      `DELETE FROM ${target} AS target
-       WHERE EXISTS (
-         SELECT 1 FROM ${stage} AS staged
-         WHERE staged.${quoteIdentifier('_ab_cdc_deleted_at')} IS NOT NULL AND ${keyJoin}
-       )`,
-    ).run();
+  } else if (table.deletedKeys) {
+    const keys = table.primaryKey.map(quoteIdentifier).join(', ');
+    database.prepare(`DELETE FROM ${target} WHERE (${keys}) IN (SELECT ${keys} FROM ${quoteIdentifier(table.deletedKeys)})`).run();
   }
 
-  const columns = [...table.knownColumns];
+  // Leave target-only columns to their existing values or defaults.
+  const columns = [...table.knownColumns].filter((name) => name === '_airbyte_generation_id'
+    || table.logicalColumns.has(sqliteIdentifierKey(name)));
   const names = columns.map(quoteIdentifier).join(', ');
   const updates = columns
     .filter((column) => !table.primaryKey.includes(column))
@@ -809,9 +798,8 @@ function mergeDeduplicatedStage(database: Database.Database, table: DestinationS
   const conflict = ` ON CONFLICT (${table.primaryKey.map(quoteIdentifier).join(', ')}) DO ${updates.length > 0
     ? `UPDATE SET ${updates.join(', ')}`
     : 'NOTHING'}`;
-  const liveRows = table.cdc ? ` AND ${quoteIdentifier('_ab_cdc_deleted_at')} IS NULL` : '';
   database.prepare(
-    `INSERT INTO ${target} (${names}) SELECT ${names} FROM ${stage} WHERE 1${liveRows}${conflict}`,
+    `INSERT INTO ${target} (${names}) SELECT ${names} FROM ${stage} WHERE 1${conflict}`,
   ).run();
 }
 
@@ -835,6 +823,12 @@ function createOrUpdateTable(database: Database.Database, table: DestinationStre
   const columns = Object.entries(properties).map(([name, propertySchema]) => (
     `${quoteIdentifier(name)} ${sqlType(propertySchema, strict)}`
   ));
+  // An open stream may first mention a dynamic column after earlier rows have been staged.
+  // Keep the original SQLite values available for those rows without applying type affinity.
+  for (const name of table.stagedTargetColumns) {
+    const key = sqliteIdentifierKey(name);
+    if (key !== '_airbyte_generation_id' && !table.logicalColumns.has(key)) columns.push(quoteIdentifier(name));
+  }
   if (columns.length === 0) columns.push(`${quoteIdentifier('_airbyte_payload')} TEXT`);
   if (table.deduplicate) {
     columns.push(`${quoteIdentifier('_airbyte_generation_id')} INTEGER NOT NULL DEFAULT 0`);
@@ -876,22 +870,30 @@ function ensureColumns(database: Database.Database, table: DestinationStreamTabl
 }
 
 function seedSqliteStage(database: Database.Database, table: DestinationStreamTable, data: JsonObject): void {
+  const columns = [...table.stagedTargetColumns];
+  if (columns.every((name) => Object.hasOwn(data, name) || name === '_airbyte_generation_id'
+    || (name === '_ab_cdc_truncate' && table.acceptsTruncate)
+    || (name === '_ab_cdc_deleted_at' && table.acceptsDeletes))) return;
   if (table.primaryKey.some((key) => getJsonProperty(data, key) == null)) return;
-  const columns = [...table.knownColumns].filter((name) => hasSqliteColumn(table.stagedTargetColumns, name));
   const names = columns.map(quoteIdentifier).join(', ');
   const values = columns.map((name) => sqliteIdentifierKey(name) === '_airbyte_generation_id'
     ? `COALESCE(${quoteIdentifier(name)}, 0)` : quoteIdentifier(name)).join(', ');
   const predicate = table.primaryKey.map((key) => `${quoteIdentifier(key)} = ?`).join(' AND ');
+  const keys = table.primaryKey.map(quoteIdentifier).join(', ');
+  let live = '';
+  if (table.deletedKeys) {
+    const match = table.primaryKey.map((key) => `target.${quoteIdentifier(key)} = deleted.${quoteIdentifier(key)}`).join(' AND ');
+    live = ` AND NOT EXISTS (SELECT 1 FROM ${quoteIdentifier(table.deletedKeys)} AS deleted WHERE ${match})`;
+  }
   database.prepare(
     `INSERT INTO ${quoteIdentifier(table.writeTable)} (${names})
-     SELECT ${values} FROM ${quoteIdentifier(table.targetTable)} WHERE ${predicate}
-     ON CONFLICT (${table.primaryKey.map(quoteIdentifier).join(', ')}) DO NOTHING`,
+     SELECT ${values} FROM ${quoteIdentifier(table.targetTable)} AS target WHERE ${predicate}${live}
+     ON CONFLICT (${keys}) DO NOTHING`,
   ).run(...table.primaryKey.map((key) => sqliteValue(getJsonProperty(data, key) ?? null)));
 }
 
 function insertRecord(database: Database.Database, table: DestinationStreamTable, data: JsonObject): void {
-  const entries = Object.entries(table.stagedGenerationMerge && table.cdc && !Object.hasOwn(data, '_ab_cdc_deleted_at')
-    ? { ...data, _ab_cdc_deleted_at: null } : data);
+  const entries = Object.entries(data);
   const columns = entries.length === 0 ? ['_airbyte_payload'] : entries.map(([name]) => name);
   const values = entries.length === 0
     ? [JSON.stringify(data)]
@@ -930,9 +932,24 @@ function deleteDeduplicatedRecord(database: Database.Database, table: Destinatio
       throw new ConfigurationError(`SQLite CDC delete record is missing primary key ${key}`);
     }
   }
+  const values = table.primaryKey.map((key) => sqliteValue(data[key] ?? null));
   const predicate = table.primaryKey.map((key) => `${quoteIdentifier(key)} = ?`).join(' AND ');
-  database.prepare(`DELETE FROM ${quoteIdentifier(table.writeTable)} WHERE ${predicate}`)
-    .run(...table.primaryKey.map((key) => sqliteValue(data[key] ?? null)));
+  database.prepare(`DELETE FROM ${quoteIdentifier(table.writeTable)} WHERE ${predicate}`).run(...values);
+  if (!table.stagedGenerationMerge || table.cdcTruncated) return;
+
+  // A reinsert must start fresh even when the old row has columns absent from this refresh.
+  // Keep just the deleted keys until publication, scoped to this connection.
+  if (!table.deletedKeys) {
+    table.deletedKeys = table.writeTable + '_deletes';
+    const columns = table.primaryKey.map((key) => `${quoteIdentifier(key)} ${sqlType(table.propertySchemas[key]!)}`);
+    const keys = table.primaryKey.map(quoteIdentifier).join(', ');
+    database.prepare(
+      `CREATE TEMP TABLE ${quoteIdentifier(table.deletedKeys)} (${columns.join(', ')}, PRIMARY KEY (${keys})) WITHOUT ROWID`,
+    ).run();
+  }
+  database.prepare(
+    `INSERT INTO ${quoteIdentifier(table.deletedKeys)} VALUES (${values.map(() => '?').join(', ')}) ON CONFLICT DO NOTHING`,
+  ).run(...values);
 }
 
 function isCdcTombstone(data: JsonObject): boolean {

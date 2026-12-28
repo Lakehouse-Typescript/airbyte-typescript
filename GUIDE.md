@@ -1845,6 +1845,8 @@ airbyte sync --source snowflake --source-config snowflake-source.json \\
 
 The built-in Salesforce source discovers queryable standard and custom objects available to the authenticated user. It reads object records with Bulk API 2.0 query jobs when the selected fields support them, and uses REST query pagination for compound fields. Incremental streams default to `SystemModstamp`, `LastModifiedDate`, or `CreatedDate` when available, and re-read the configured lookback window before each checkpoint. The source accepts a refresh token or an External Client App client-credentials grant, including sandbox and My Domain settings.
 
+Bulk API records stream as they arrive. Once the checkpoint interval is reached, the source saves progress at the end of a verified results page. It checks UTF-8, CSV columns, typed values and the page count when Salesforce supplies one. If a page needs to be retried, resume with the last saved state. Use the Salesforce record ID as a destination key to handle replay.
+
 `salesforce-source.json`:
 
 ```json
@@ -2050,6 +2052,21 @@ on the next sync. The destination checks for undeclared fields before writing ea
 
 The default `"object_mode": "json"` preserves existing JSON text columns. Struct mode
 also keeps free-form objects, mixed-type values and containers beyond 32 levels as JSON text.
+
+With `"normalize_column_names": true`, each Iceberg field records its original source
+name in its documentation. For example, `Order ID` and `Order-ID` can become `order_id`
+and `order_id_1`. The destination keeps these names and field IDs when a sync reorders
+properties or adds another field. This also applies to primary keys and fields inside
+structs and lists. Keep the annotation line when editing a field description.
+
+For an existing table the destination adopts unique matches automatically. When it
+reports an ambiguous mapping, use the original catalog and known rows to confirm
+which source supplied each column. In the Iceberg schema editor, keep the field
+description and add a separate line with the original name as a JSON string.
+For example, if the original `Order-ID` supplied `order_id_1`, add
+`airbyte.source-name.v1="Order-ID"` to that field. Repeat for each colliding
+column, then resume from the saved checkpoint. To establish a fresh mapping,
+run a full sync to a new table and compare the rows before switching readers.
 
 For an incremental `append_dedup` replica, set `"cdc_mode": "current_state"` in the destination configuration.
 Declare `_ab_cdc_deleted_at` and `_ab_cdc_truncate` in the stream schema to apply those operations.

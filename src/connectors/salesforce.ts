@@ -1,4 +1,6 @@
 import { ConfigurationError, SyncError } from '../core/errors.js';
+import { JsonNumberPrecisionError, parseDecimalWithNumberFidelity } from '../core/json.js';
+import { CsvRowParser } from './csv-file.js';
 import { getJsonProperty, setJsonProperty } from '../core/json-value.js';
 import { parseJsonResponse, readJsonText } from './json-response.js';
 import { readErrorResponseBody } from './error-response.js';
@@ -82,16 +84,8 @@ interface SalesforceTokenResponse {
   refresh_token?: string;
 }
 
-interface CsvParserState {
-  field: string;
-  row: string[];
-  inQuotes: boolean;
-  quotePending: boolean;
-  skipLineFeed: boolean;
-  hasData: boolean;
-}
-
 type SalesforceReadItem =
+  | { kind: 'bulkPageEnd' }
   | { kind: 'record'; data: JsonObject }
   | { kind: 'message'; message: AirbyteMessage };
 
@@ -229,7 +223,7 @@ export class SalesforceSource implements AirbyteSource {
         : undefined;
       const queryFields = selectQueryFields(configured, fields, cursorField);
       const previousState = configured.sync_mode === 'incremental'
-        ? stateManager.getStreamState(objectName)
+        ? stateManager.getStreamState(objectName, configured.stream.namespace)
         : {};
       const syncUpperBound = settings.endDate ?? new Date().toISOString();
       const query = buildSalesforceQuery({
@@ -245,7 +239,8 @@ export class SalesforceSource implements AirbyteSource {
       const checkpointInterval = settings.checkpointInterval;
       let recordsSinceCheckpoint = 0;
       let recordsRead = 0;
-      let latestCursor: string | undefined;
+      const previousCursor = cursorField === undefined ? undefined : getJsonProperty(previousState, cursorField.name);
+      let latestCursor = typeof previousCursor === 'string' ? previousCursor : undefined;
       let emittedCheckpoint = false;
       let usedBulkApi = false;
 
@@ -259,26 +254,34 @@ export class SalesforceSource implements AirbyteSource {
             continue;
           }
 
-          const sourceCursor = cursorField === undefined ? undefined : getJsonProperty(item.data, cursorField.name);
-          const data = projectAirbyteRecordData(item.data, configured.stream.json_schema);
-          if (cursorField !== undefined) {
-            const cursorValue = sourceCursor ?? getJsonProperty(data, cursorField.name);
-            if (typeof cursorValue !== 'string' || !Number.isFinite(Date.parse(cursorValue))) {
-              throw new ConfigurationError(`Salesforce record ${objectName} has an invalid cursor ${cursorField.name}`);
+          if (item.kind === 'record') {
+            const sourceCursor = cursorField === undefined ? undefined : getJsonProperty(item.data, cursorField.name);
+            const data = projectAirbyteRecordData(item.data, configured.stream.json_schema);
+            if (cursorField !== undefined) {
+              const cursorValue = sourceCursor ?? getJsonProperty(data, cursorField.name);
+              if (typeof cursorValue !== 'string' || !Number.isFinite(Date.parse(cursorValue))) {
+                throw new ConfigurationError(`Salesforce record ${objectName} has an invalid cursor ${cursorField.name}`);
+              }
+              // A lookback can return only rows older than the saved cursor.
+              if (latestCursor === undefined || Date.parse(cursorValue) > Date.parse(latestCursor)) {
+                latestCursor = cursorValue;
+              }
             }
-            latestCursor = cursorValue;
+            yield {
+              type: 'RECORD',
+              record: {
+                stream: objectName,
+                ...(configured.stream.namespace == null ? {} : { namespace: configured.stream.namespace }),
+                data,
+                emitted_at: Date.now(),
+              },
+            };
+            recordsSinceCheckpoint += 1;
+            recordsRead += 1;
+            // A truncated Bulk page can only be detected at its end. Stream rows now and
+            // release their checkpoint once the CSV and advertised count are verified.
+            if (usedBulkApi) continue;
           }
-          yield {
-            type: 'RECORD',
-            record: {
-              stream: objectName,
-              ...(configured.stream.namespace == null ? {} : { namespace: configured.stream.namespace }),
-              data,
-              emitted_at: Date.now(),
-            },
-          };
-          recordsSinceCheckpoint += 1;
-          recordsRead += 1;
 
           if (configured.sync_mode === 'incremental'
             && cursorField !== undefined
@@ -322,12 +325,11 @@ export class SalesforceSource implements AirbyteSource {
       }
 
       if (configured.sync_mode === 'incremental' && cursorField !== undefined) {
-        if (latestCursor === undefined) {
-          const previousCursor = getJsonProperty(previousState, cursorField.name);
+        if (latestCursor === undefined || recordsRead === 0) {
           const upperCursor = salesforceCursorLiteral(syncUpperBound, cursorField.type);
-          latestCursor = typeof previousCursor === 'string' && Date.parse(previousCursor) > Date.parse(upperCursor)
-            ? previousCursor
-            : upperCursor;
+          if (latestCursor === undefined || Date.parse(upperCursor) > Date.parse(latestCursor)) {
+            latestCursor = upperCursor;
+          }
         }
         const finalState: JsonObject = { [cursorField.name]: latestCursor };
         stateManager.setStreamState(objectName, configured.stream.namespace, finalState);
@@ -538,6 +540,9 @@ async function* readRestSalesforceRecords(
     if (!response.ok) throw salesforceApiError(response, payload);
     const page = asObject(payload, `Salesforce ${objectName} query response`) as SalesforceQueryResponse;
     if (!Array.isArray(page.records)) throw new Error(`Salesforce ${objectName} query response did not contain records`);
+    if (page.done === false && (typeof page.nextRecordsUrl !== 'string' || !page.nextRecordsUrl.trim())) {
+      throw new SyncError(`Salesforce ${objectName} query returned an incomplete page without a pagination URL`);
+    }
     for (const value of page.records) {
       const record = asJsonObject(value, `Salesforce ${objectName} record`);
       delete record.attributes;
@@ -618,19 +623,32 @@ async function* readBulkSalesforceRecords(
       if (update) yield { kind: 'message', message: update };
       if (!response.ok) throw salesforceApiError(response, await readResponseJson(response));
       if (response.body === null) throw new Error(`Salesforce Bulk API returned an empty result for ${objectName}`);
-      const rows = parseCsv(response.body);
-      let headers: string[] | undefined;
-      for await (const row of rows) {
+      const countHeader = response.headers.get('Sforce-NumberOfRecords');
+      const expectedRows = countHeader === null ? undefined : Number(countHeader);
+      if (countHeader !== null && (!/^\d+$/u.test(countHeader) || !Number.isSafeInteger(expectedRows))) {
+        await response.body.cancel().catch(() => undefined);
+        throw new SyncError(`Salesforce Bulk API returned an invalid Sforce-NumberOfRecords for ${objectName}`);
+      }
+      let project: ((row: string[]) => JsonObject) | undefined;
+      let singleColumn = false;
+      let rowCount = 0;
+      for await (const row of parseCsv(response.body)) {
         throwIfAborted(signal);
-        if (headers === undefined) {
-          headers = row.map((header, index) => index === 0 ? header.replace(/^\uFEFF/u, '') : header);
+        if (project === undefined) {
+          project = bulkCsvProjector(row, fields, schema);
+          singleColumn = row.length === 1;
           continue;
         }
-        if (row.length === 1 && row[0] === '' && headers.length === 1) continue;
-        yield {
-          kind: 'record',
-          data: bulkCsvRecord(row, headers, fields, schema),
-        };
+        if (singleColumn && row.length === 1 && row[0] === '') continue;
+        rowCount++;
+        if (expectedRows !== undefined && rowCount > expectedRows) {
+          throw new SyncError(`Salesforce Bulk API exceeded Sforce-NumberOfRecords for ${objectName}`);
+        }
+        yield { kind: 'record', data: project(row) };
+      }
+      if (project === undefined) throw new SyncError(`Salesforce Bulk API returned no CSV header for ${objectName}`);
+      if (expectedRows !== undefined && rowCount !== expectedRows) {
+        throw new SyncError(`Salesforce Bulk API row count for ${objectName} was ${rowCount}, expected ${expectedRows}`);
       }
       const nextLocator = response.headers.get('Sforce-Locator');
       locator = nextLocator === null || nextLocator.toLowerCase() === 'null' || nextLocator.length === 0
@@ -642,6 +660,7 @@ async function* readBulkSalesforceRecords(
         }
         seenLocators.add(locator);
       }
+      yield { kind: 'bulkPageEnd' };
     } while (locator !== undefined);
     completed = true;
   } catch (error) {
@@ -662,117 +681,74 @@ async function* readBulkSalesforceRecords(
 
 async function* parseCsv(body: ReadableStream<Uint8Array>): AsyncGenerator<string[]> {
   const reader = body.getReader();
-  const decoder = new TextDecoder();
-  const state: CsvParserState = {
-    field: '',
-    row: [],
-    inQuotes: false,
-    quotePending: false,
-    skipLineFeed: false,
-    hasData: false,
-  };
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  const parser = new CsvRowParser('from Salesforce Bulk API', ',');
+  let finished = false;
   try {
     for (;;) {
       const { done, value } = await reader.read();
+      finished = done;
+      let text: string;
+      try {
+        text = decoder.decode(value, { stream: !done });
+      } catch (cause) {
+        throw new SyncError('Salesforce Bulk API returned invalid UTF-8', { cause });
+      }
+      yield* parser.push(text);
       if (done) break;
-      const rows = consumeCsvChunk(state, decoder.decode(value, { stream: true }));
-      for (const row of rows) yield row;
     }
-    const finalRows = consumeCsvChunk(state, decoder.decode());
-    for (const row of finalRows) yield row;
-    if (state.inQuotes) throw new Error('Salesforce Bulk API returned malformed CSV with an unclosed quoted field');
-    if (state.hasData || state.row.length > 0 || state.field.length > 0) {
-      state.row.push(state.field);
-      yield state.row;
-    }
+    yield* parser.finish();
   } finally {
+    if (!finished) await reader.cancel().catch(() => undefined);
     reader.releaseLock();
   }
 }
 
-function consumeCsvChunk(state: CsvParserState, chunk: string): string[][] {
-  const rows: string[][] = [];
-  const delimiter = ',';
-  const pushRow = (): void => {
-    state.row.push(state.field);
-    rows.push(state.row);
-    state.field = '';
-    state.row = [];
-    state.hasData = false;
-  };
-  for (const character of chunk) {
-    if (state.skipLineFeed) {
-      state.skipLineFeed = false;
-      if (character === '\n') continue;
-    }
-    if (state.quotePending) {
-      state.quotePending = false;
-      if (character === '"') {
-        state.field += '"';
-        state.inQuotes = true;
-        continue;
-      }
-    }
-    if (state.inQuotes) {
-      if (character === '"') {
-        state.inQuotes = false;
-        state.quotePending = true;
-      } else {
-        state.field += character;
-      }
-      state.hasData = true;
-      continue;
-    }
-    if (character === '"' && state.field.length === 0) {
-      state.inQuotes = true;
-      state.hasData = true;
-    } else if (character === delimiter) {
-      state.row.push(state.field);
-      state.field = '';
-      state.hasData = true;
-    } else if (character === '\n') {
-      pushRow();
-    } else if (character === '\r') {
-      pushRow();
-      state.skipLineFeed = true;
-    } else {
-      state.field += character;
-      state.hasData = true;
-    }
-  }
-  return rows;
-}
-
-function bulkCsvRecord(
-  values: string[],
-  headers: string[],
-  fields: SalesforceField[],
-  schema: JsonObject,
-): JsonObject {
+function bulkCsvProjector(headers: string[], fields: SalesforceField[], schema: JsonObject): (row: string[]) => JsonObject {
   const indexByName = new Map(headers.map((name, index) => [name, index]));
-  const properties = isObject(schema.properties) ? schema.properties : {};
-  const output: JsonObject = {};
-  for (const field of fields) {
-    const index = indexByName.get(field.name);
-    if (index === undefined) continue;
-    const property = Object.hasOwn(properties, field.name) ? properties[field.name] : salesforceFieldSchema(field);
-    setJsonProperty(output, field.name, convertBulkValue(values[index] ?? '', field, property));
+  if (indexByName.size !== headers.length || headers.some((name) => !name.trim())) {
+    throw new SyncError('Salesforce Bulk API returned a duplicate or blank CSV header');
   }
-  return output;
+  const properties = isObject(schema.properties) ? schema.properties : {};
+  const columns = fields.map((field) => {
+    const index = indexByName.get(field.name);
+    if (index === undefined) throw new SyncError(`Salesforce Bulk API CSV header is missing field ${field.name}`);
+    const property = Object.hasOwn(properties, field.name) ? properties[field.name] : salesforceFieldSchema(field);
+    return { field, index, nullable: schemaAllowsNull(property) };
+  });
+  return (row) => {
+    if (row.length !== headers.length) {
+      throw new SyncError(`Salesforce Bulk API CSV row has ${row.length} fields, expected ${headers.length}`);
+    }
+    const output: JsonObject = {};
+    for (const { field, index, nullable } of columns) {
+      const value = row[index]!;
+      setJsonProperty(output, field.name, value === '' && nullable ? null : convertBulkValue(value, field));
+    }
+    return output;
+  };
 }
 
-function convertBulkValue(value: string, field: SalesforceField | undefined, schema: unknown): JsonValue {
-  if (value.length === 0 && schemaAllowsNull(schema)) return null;
-  if (value.length === 0) return '';
-  const type = field?.type.toLowerCase();
-  if (type === 'boolean') return value.toLowerCase() === 'true';
-  if (type === 'int') {
-    const parsed = Number(value);
-    return Number.isSafeInteger(parsed) ? parsed : value;
+function convertBulkValue(value: string, field: SalesforceField): JsonValue {
+  const type = field.type.toLowerCase();
+  if (type === 'boolean') {
+    if (/^(true|false)$/iu.test(value)) return value.toLowerCase() === 'true';
+    throw new SyncError(`Salesforce Bulk API returned an invalid boolean for ${field.name}`);
   }
-  if (['double', 'currency', 'percent'].includes(type ?? '')) {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : value;
+  if (type === 'int' || type === 'double' || type === 'currency' || type === 'percent') {
+    let parsed: number;
+    try {
+      parsed = parseDecimalWithNumberFidelity(value);
+    } catch (cause) {
+      const reason = cause instanceof JsonNumberPrecisionError
+        ? 'a number that cannot be represented without losing precision'
+        : 'an invalid number';
+      throw new SyncError(`Salesforce Bulk API returned ${reason} for ${field.name}`, { cause });
+    }
+    if (type === 'int' && !Number.isSafeInteger(parsed)) {
+      throw new SyncError(`Salesforce Bulk API returned an invalid or unsafe integer for ${field.name}`);
+    }
+    return parsed;
   }
   return value;
 }

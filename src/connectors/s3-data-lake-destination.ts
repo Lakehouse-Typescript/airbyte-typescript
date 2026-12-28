@@ -14,6 +14,7 @@ import type { FieldDefinition, TypeDefinition } from 'iceberg-typescript';
 import { ConfigurationError, SyncError } from '../core/errors.js';
 import { getJsonProperty } from '../core/json-value.js';
 import { assertSecureApiUrl } from './secure-api-url.js';
+import { normalizedColumns } from './s3-data-lake-columns.js';
 import { projectAirbyteRecordData } from '../protocol/record-schema.js';
 import { AIRBYTE_PROTOCOL_VERSION } from '../protocol/types.js';
 import type {
@@ -61,6 +62,7 @@ type ValueMapping = { type: TypeDefinition } & (
 interface FieldMapping {
   sourceName: string;
   targetName: string;
+  doc?: string;
   value: ValueMapping;
   required: boolean;
   nullable: boolean;
@@ -222,11 +224,6 @@ const destinationSpecification: ConnectorSpecification = {
     },
   },
 };
-
-const normalizedReservedNames = new Set([
-  'constraint', 'current_date', 'current_time', 'current_timestamp',
-  'current_user', 'localtime', 'localtimestamp',
-]);
 
 export class S3DataLakeDestination implements AirbyteDestination {
   spec(): ConnectorSpecification {
@@ -477,6 +474,8 @@ async function createStreamPlans(
   signal?: AbortSignal,
 ): Promise<void> {
   const seen = new Set<string>();
+  const plans = [];
+  // Resolve every source mapping before changing any destination schema.
   for (const configured of configuredCatalog.streams) {
     throwIfAborted(signal);
     const mode = configured.destination_sync_mode;
@@ -489,33 +488,37 @@ async function createStreamPlans(
       throw new ConfigurationError(`Multiple streams target Iceberg table ${identifier.namespace.join('.')}.${identifier.name}`);
     }
     seen.add(tableKey);
-    const fields = createFieldMappings(configured, settings);
+    const existing = await catalog.tableExists(identifier, { signal })
+      ? await catalog.loadTable(identifier, { signal }) : undefined;
+    const fields = createFieldMappings(configured, settings, existing);
     const primaryKey = configuredPrimaryKey(configured, fields, mode);
     const schema = defineSchema(icebergFields(fields), { identifierFields: primaryKey });
-    for (let index = 1; index <= identifier.namespace.length; index += 1) {
-      const namespace = identifier.namespace.slice(0, index);
-      if (!await catalog.namespaceExists(namespace)) {
-        await catalog.createNamespace(namespace, {}, signal === undefined ? {} : { signal });
-      }
-    }
-    const exists = await catalog.tableExists(identifier, signal === undefined ? {} : { signal });
+    plans.push({ configured, mode, identifier, fields, primaryKey, schema, existing });
+  }
+  for (const { configured, mode, identifier, fields, primaryKey, schema, existing } of plans) {
+    throwIfAborted(signal);
     let table: RestTable;
-    if (exists) {
-      table = await catalog.loadTable(identifier, { signal });
-      table = await table.updateSchema((update) => {
+    if (existing) {
+      table = await existing.updateSchema((update) => {
         update.setIdentifierFields([]);
         const nextNames = new Set(fields.map((field) => field.targetName));
-        for (const field of table.schema.fields) {
+        for (const field of existing.schema.fields) {
           if (!nextNames.has(field.name)) update.deleteColumn(field.name);
         }
         update.unionByNameWith(schema);
         // Iceberg treats requireColumn as an incompatible change, even on an existing required key.
         for (const key of primaryKey) {
-          if (!table.schema.fields.some((field) => field.name === key && field.required)) update.requireColumn(key);
+          if (!existing.schema.fields.some((field) => field.name === key && field.required)) update.requireColumn(key);
         }
         update.setIdentifierFields(primaryKey);
       }, signal === undefined ? {} : { signal });
     } else {
+      for (let index = 1; index <= identifier.namespace.length; index += 1) {
+        const namespace = identifier.namespace.slice(0, index);
+        if (!await catalog.namespaceExists(namespace)) {
+          await catalog.createNamespace(namespace, {}, signal === undefined ? {} : { signal });
+        }
+      }
       table = await catalog.createTable(
         identifier,
         schema,
@@ -560,7 +563,7 @@ async function createStreamPlans(
       pendingBytes: 0,
       ...(writeBranch === undefined ? {} : { writeBranch }),
       branchNeedsCreation,
-      newlyCreated: !exists,
+      newlyCreated: existing === undefined,
     });
   }
 }
@@ -589,10 +592,11 @@ async function cleanupIncompleteWrite(catalog: RestCatalog, streams: IcebergStre
 function createFieldMappings(
   configured: ConfiguredAirbyteStream,
   settings: DestinationSettings,
+  existing: RestTable | undefined,
 ): FieldMapping[] {
   const schema = configured.stream.json_schema;
   const properties = objectValue(schema.properties, `schema for ${configured.stream.name}`) ?? {};
-  const fields = objectFields(schema, properties, settings, 0);
+  const fields = objectFields(schema, properties, settings, 0, configured.stream.name, existing?.schema.fields);
   if (fields.length === 0) {
     throw new ConfigurationError(`S3 Data Lake stream ${configured.stream.name} has no top-level schema fields`);
   }
@@ -600,33 +604,33 @@ function createFieldMappings(
 }
 
 function icebergFields(fields: FieldMapping[]): FieldDefinition[] {
-  return fields.map((field) => (
-    field.required ? required(field.targetName, field.value.type) : optional(field.targetName, field.value.type)
-  ));
+  return fields.map((field) => {
+    const options = field.doc === undefined ? {} : { doc: field.doc };
+    return field.required ? required(field.targetName, field.value.type, options)
+      : optional(field.targetName, field.value.type, options);
+  });
 }
 
 function objectFields(
   schema: JsonObject, properties: JsonObject, settings: DestinationSettings, depth: number,
+  path: string, existing: RestTable['schema']['fields'] = [],
 ): FieldMapping[] {
   const requiredNames = new Set(Array.isArray(schema.required)
     ? schema.required.filter((value): value is string => typeof value === 'string')
     : []);
-  const used = new Set<string>();
+  const prior = new Map(existing.map(field => [field.name, field.type]));
+  const columns = settings.normalizeColumnNames ? normalizedColumns(Object.keys(properties), existing, path) : undefined;
   const fields = Object.entries(properties).map(([sourceName, rawSchema]) => {
     const fieldSchema = objectValue(rawSchema, `schema field ${sourceName}`) ?? {};
-    const baseName = settings.normalizeColumnNames ? normalizeColumnName(sourceName) : sourceName;
-    let targetName = baseName;
-    if (settings.normalizeColumnNames) {
-      let suffix = 1;
-      while (used.has(targetName)) targetName = `${baseName}_${suffix++}`;
-    }
+    const column = columns?.get(sourceName);
+    const targetName = column?.name ?? sourceName;
     const typeList = schemaTypes(fieldSchema.type);
     const nullable = typeList.includes('null');
-    used.add(targetName);
     return {
       sourceName,
       targetName,
-      value: mapSchemaType(fieldSchema, settings, depth),
+      ...(column && { doc: column.doc }),
+      value: mapSchemaType(fieldSchema, settings, depth, `${path}.${sourceName}`, prior.get(targetName)),
       required: requiredNames.has(sourceName) && !nullable,
       nullable,
     };
@@ -639,7 +643,10 @@ function objectFields(
   return fields;
 }
 
-function mapSchemaType(schema: JsonObject, settings: DestinationSettings, depth: number): ValueMapping {
+function mapSchemaType(
+  schema: JsonObject, settings: DestinationSettings, depth: number, path: string,
+  existing: RestTable['schema']['fields'][number]['type'] | undefined,
+): ValueMapping {
   const rawTypes = schemaTypes(schema.type).filter((type) => type !== 'null');
   if (rawTypes.length > 1 || rawTypes.length === 0) return { type: 'string', kind: 'json' };
   const rawType = rawTypes[0];
@@ -649,7 +656,8 @@ function mapSchemaType(schema: JsonObject, settings: DestinationSettings, depth:
     const properties = settings.structObjects && depth < depthLimit
       ? objectValue(schema.properties, 'nested object properties') : undefined;
     if (!properties || Object.keys(properties).length === 0) return { type: 'string', kind: 'json' };
-    const fields = objectFields(schema, properties, settings, depth + 1);
+    const previous = typeof existing === 'object' && existing.type === 'struct' ? existing.fields : undefined;
+    const fields = objectFields(schema, properties, settings, depth + 1, path, previous);
     return {
       type: { type: 'struct', fields: icebergFields(fields) },
       kind: 'struct', fields, names: new Set(Object.keys(properties)),
@@ -658,7 +666,8 @@ function mapSchemaType(schema: JsonObject, settings: DestinationSettings, depth:
   if (rawType === 'array') {
     const itemSchema = objectValue(schema.items, 'array item schema');
     if (itemSchema === undefined || depth >= depthLimit) return { type: 'string', kind: 'json' };
-    const element = mapSchemaType(itemSchema, settings, depth + 1);
+    const previous = typeof existing === 'object' && existing.type === 'list' ? existing.element : undefined;
+    const element = mapSchemaType(itemSchema, settings, depth + 1, path + '[]', previous);
     return { type: { type: 'list', element: element.type, elementRequired: false }, kind: 'list', element };
   }
   if (airbyteType === 'date') return { type: 'date', kind: 'primitive' };
@@ -839,13 +848,6 @@ function tableLocation(
 function splitNamespace(value: string): string[] {
   const parts = value.split('.').map((part) => part.trim()).filter(Boolean);
   return parts.length === 0 ? ['default'] : parts;
-}
-
-function normalizeColumnName(value: string): string {
-  const normalized = value.normalize('NFD').replace(/\p{M}/gu, '')
-    .replace(/[^A-Za-z0-9_]/gu, '_').toLowerCase();
-  const safe = normalized.length === 0 ? '_' : normalized;
-  return normalizedReservedNames.has(safe) ? `_${safe}` : safe;
 }
 
 function normalizeGlueIdentifier(value: string): string {

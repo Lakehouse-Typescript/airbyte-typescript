@@ -12,6 +12,7 @@ const fields = [
   { name: 'Amount__c', type: 'currency', nillable: true },
   { name: 'Hidden__c', type: 'string', accessible: false },
 ];
+const bulkHeader = 'Id,Name,SystemModstamp,Active__c,Count__c,Amount__c';
 async function collect(iterator) { const result = []; for await (const value of iterator) result.push(value); return result; }
 function fixture(options = {}) {
   const calls = [];
@@ -45,7 +46,8 @@ function fixture(options = {}) {
     if (path.endsWith('/jobs/query/job-1') && init.method === 'PATCH') return Response.json({});
     if (path.endsWith('/jobs/query/job-1')) return Response.json({ id: 'job-1', state: 'JobComplete' });
     if (path.endsWith('/jobs/query/job-1/results')) {
-      if (options.badCsv) return new Response('Id,Name\n1,"unclosed');
+      if (options.results) return options.results(url.searchParams.get('locator'));
+      if (options.badCsv) return new Response(bulkHeader + '\n1,"unclosed');
       if (url.searchParams.has('locator')) return new Response(
         'Id,Name,SystemModstamp,Active__c,Count__c,Amount__c\n2,User17,2024-03-01T00:00:00Z,false,3,2.5\n',
         { headers: { 'Sforce-Locator': options.repeatLocator ? 'next' : 'null' } });
@@ -53,6 +55,7 @@ function fixture(options = {}) {
         { headers: { 'Sforce-Locator': 'next' } });
     }
     if (path.endsWith('/queryAll') || path.endsWith('/query')) {
+      if (options.missingPage) return Response.json({ records: [], done: false });
       return Response.json({ records: [{ attributes: { type: 'Account' }, Id: '1', Name: 'User01',
         SystemModstamp: '2024-02-01T00:00:00Z' }], done: false,
         nextRecordsUrl: options.unsafe ? 'https://evil.example.com/page' : '/services/data/v62.0/query/next' });
@@ -180,4 +183,136 @@ test('Salesforce rejects a repeated REST page without looping', async () => {
   const catalog = await source.discover(config);
   await assert.rejects(collect(source.read({ ...config, use_bulk_api: false }, configured(catalog))), /repeated pagination path/u);
   assert.equal(api.calls.filter(({ url }) => url.pathname.endsWith('/query/next')).length, 1);
+});
+
+test('Salesforce rejects damaged CSV and lossy values before emitting their records or checkpoints', async (t) => {
+  const row = '1,Firm,2024-02-01T00:00:00Z,true,2,';
+  for (const [label, body, error] of [
+    ['currency precision', bulkHeader + '\n' + row + '1234567890123456.78', /number.*precision.*Amount__c/u],
+    ['currency underflow', bulkHeader + '\n' + row + '1e-400', /precision/u],
+    ['invalid currency', bulkHeader + '\n' + row + 'NaN', /invalid number.*Amount__c/u],
+    ['fractional integer', bulkHeader + '\n' + row.replace(',2,', ',2.5,') + '1', /integer.*Count__c/u],
+    ['invalid boolean', bulkHeader + '\n' + row.replace('true', 'yes') + '1', /boolean.*Active__c/u],
+    ['invalid UTF-8', Buffer.from(bulkHeader + '\n' + row.replace('Firm', 'Fir\xffm') + '1', 'latin1'), /invalid UTF-8/u],
+    ['incomplete UTF-8', Buffer.concat([Buffer.from(bulkHeader + '\n' + row), Buffer.of(0xc3)]), /invalid UTF-8/u],
+    ['short row', bulkHeader + '\n' + row.slice(0, -1), /5 fields, expected 6/u],
+    ['extra column', bulkHeader + '\n' + row + '1,2', /7 fields, expected 6/u],
+    ['missing header', '', /no CSV header/u],
+    ['duplicate column', bulkHeader.replace('Name', 'Id') + '\n' + row + '1', /duplicate/u],
+    ['missing column', bulkHeader.replace(',Amount__c', '') + '\n', /missing field Amount__c/u],
+    ['misplaced quote', bulkHeader + '\n' + row.replace('Firm', 'Fir"m') + '1', /unquoted field/u],
+    ['trailing text', bulkHeader + '\n' + row.replace('Firm', '"Fir"m') + '1', /closing quote/u],
+  ]) {
+    await t.test(label, async () => {
+      const api = fixture({ results: () => new Response(body) });
+      const source = new SalesforceSource({ fetcher: api.fetcher });
+      const catalog = configured(await source.discover(config));
+      const messages = [];
+      await assert.rejects(async () => {
+        for await (const message of source.read(config, catalog)) messages.push(message);
+      }, error);
+      assert.deepEqual(messages, []);
+      assert.ok(api.calls.some(({ init }) => init.method === 'PATCH'));
+      assert.equal(api.calls.some(({ url }) => url.pathname.endsWith('/queryAll')), false);
+    });
+  }
+});
+
+test('Salesforce verifies a whole Bulk page before checkpointing and resumes from the last verified page', async () => {
+  const first = '1,First,2024-02-01T00:00:00Z,true,1,1.25';
+  const second = '2,Second,2024-03-01T00:00:00Z,false,2,2.50';
+  const third = '3,Third,2024-04-01T00:00:00Z,true,3,3.75';
+  let retry = false;
+  const api = fixture({ results: (locator) => {
+    if (!retry && locator === null) return new Response(bulkHeader + '\n' + first, {
+      headers: { 'Sforce-NumberOfRecords': '1', 'Sforce-Locator': 'next' },
+    });
+    return new Response([bulkHeader, second, ...(retry ? [third] : [])].join('\n'), {
+      headers: { 'Sforce-NumberOfRecords': '2', 'Sforce-Locator': 'null' },
+    });
+  } });
+  const source = new SalesforceSource({ fetcher: api.fetcher });
+  const catalog = configured(await source.discover(config));
+  catalog.streams[0].stream.namespace = 'crm';
+  const messages = [];
+  await assert.rejects(async () => {
+    for await (const message of source.read(config, catalog)) messages.push(message);
+  }, /row count.*was 1, expected 2/u);
+  assert.deepEqual(messages.map((message) => message.type), ['RECORD', 'STATE', 'RECORD']);
+  const verified = messages[1].state;
+  assert.equal(verified.stream.stream_state.SystemModstamp, '2024-02-01T00:00:00Z');
+  retry = true;
+  const resumed = await collect(source.read(config, catalog, [verified]));
+  const post = api.calls.filter(({ init }) => init.method === 'POST' && typeof init.body === 'string').at(-1);
+  assert.match(JSON.parse(post.init.body).query, /SystemModstamp >= 2024-01-31T23:50:00Z/u);
+  assert.deepEqual(resumed.map((message) => message.type), ['RECORD', 'RECORD', 'STATE']);
+  assert.equal(resumed.at(-1).state.sourceStats.recordCount, 2);
+  assert.equal(resumed.at(-1).state.stream.stream_state.SystemModstamp, '2024-04-01T00:00:00Z');
+});
+
+test('Salesforce supports reordered headers, split UTF-8 and CSV escapes, decimals and nullable fields', async () => {
+  const bytes = Buffer.from('\ufeffAmount__c,Name,Active__c,Count__c,Id,SystemModstamp\r\n' +
+    '001.2300e+2,"München ""North""\r\nOffice",TRUE,+2,1,2024-02-01T00:00:00Z\r\n' +
+    ',Second,,,2,2024-03-01T00:00:00Z');
+  const api = fixture({ results: () => new Response(new ReadableStream({
+    start(controller) {
+      for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+      controller.close();
+    },
+  })) });
+  const source = new SalesforceSource({ fetcher: api.fetcher });
+  const messages = await collect(source.read(config, configured(await source.discover(config))));
+  assert.deepEqual(messages[0].record.data, {
+    Amount__c: 123, Name: 'München "North"\r\nOffice', Active__c: true, Count__c: 2, Id: '1',
+    SystemModstamp: '2024-02-01T00:00:00Z',
+  });
+  assert.deepEqual(messages[1].record.data, {
+    Amount__c: null, Name: 'Second', Active__c: null, Count__c: null, Id: '2', SystemModstamp: '2024-03-01T00:00:00Z',
+  });
+  assert.equal(messages[2].state.sourceStats.recordCount, 2);
+});
+
+test('Salesforce validates supplied Bulk row counts and accepts a complete empty page', async () => {
+  for (const count of ['0', '1.5', '-1', '9007199254740993']) {
+    const api = fixture({ results: () => new Response(bulkHeader + '\n1,Firm,2024-02-01T00:00:00Z,true,1,1', {
+      headers: { 'Sforce-NumberOfRecords': count },
+    }) });
+    const source = new SalesforceSource({ fetcher: api.fetcher });
+    const catalog = configured(await source.discover(config));
+    await assert.rejects(collect(source.read(config, catalog)), /Sforce-NumberOfRecords/u);
+  }
+  const api = fixture({ results: () => new Response(bulkHeader + '\n', { headers: { 'Sforce-NumberOfRecords': '0' } }) });
+  const source = new SalesforceSource({ fetcher: api.fetcher });
+  const result = await collect(source.read(config, configured(await source.discover(config))));
+  assert.deepEqual(result.map((message) => message.type), ['STATE']);
+  assert.equal(result[0].state.sourceStats.recordCount, 0);
+});
+
+test('Salesforce refuses to advance an incomplete REST page with no continuation', async () => {
+  const api = fixture({ missingPage: true });
+  const source = new SalesforceSource({ fetcher: api.fetcher });
+  const catalog = configured(await source.discover(config));
+  await assert.rejects(collect(source.read({ ...config, use_bulk_api: false }, catalog)), /incomplete page/u);
+});
+
+test('Salesforce keeps the saved cursor when a lookback only replays older rows', async () => {
+  const previous = { type: 'STREAM', stream: { stream_descriptor: { name: 'Account' },
+    stream_state: { SystemModstamp: '2024-02-01T00:10:00Z' } } };
+  const api = fixture({ results: () => new Response(bulkHeader + '\n1,Firm,2024-02-01T00:01:00Z,true,1,1') });
+  const source = new SalesforceSource({ fetcher: api.fetcher });
+  const catalog = configured(await source.discover(config));
+  const result = await collect(source.read(config, catalog, [previous]));
+  assert.equal(result[0].record.data.SystemModstamp, '2024-02-01T00:01:00Z');
+  assert.equal(result[1].state.stream.stream_state.SystemModstamp, '2024-02-01T00:10:00Z');
+});
+
+test('Salesforce ignores a trailing blank line in a single-column Bulk result', async () => {
+  const api = fixture({ fields: [fields[0]], results: () => new Response('Id\r\n1\r\n\r\n', {
+    headers: { 'Sforce-NumberOfRecords': '1' },
+  }) });
+  const source = new SalesforceSource({ fetcher: api.fetcher });
+  const catalog = configured(await source.discover(config), 'full_refresh');
+  const result = await collect(source.read(config, catalog));
+  assert.deepEqual(result.map((message) => message.type), ['RECORD', 'STATE']);
+  assert.deepEqual(result[0].record.data, { Id: '1' });
 });
