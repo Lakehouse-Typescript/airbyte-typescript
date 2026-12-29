@@ -1284,6 +1284,8 @@ SQLite discovery includes generated columns and exposes user tables and virtual 
 
 Untyped and `ANY` columns and numeric declarations such as `NUMERIC`, `NUMBER` and `DECIMAL` advertise both numbers and strings. SQLite destinations use untyped columns or `ANY` columns in `STRICT` tables. Fractions stay numeric, and large integers such as `9007199254740993` keep their exact digits as text. Staged refreshes publish new columns and key indexes with the refreshed data.
 
+For JSONL and other open schemas, SQLite keeps numbers and text distinct across rows and restarts. For example, `12` stays numeric and `"00012"` keeps its leading zeros. Existing typed columns accept compatible values. If a sync identifies a column that would change a value’s type, use an untyped column or `ANY` in a `STRICT` table, or rebuild from the original input with a full refresh and `overwrite`.
+
 When upgrading a stream with numeric declarations, rediscover the source and refresh the configured catalog. For an older `REAL` or `TEXT` target, back up the table and run a full refresh with `overwrite` or `append_dedup` to rebuild it from the original source. Verify the row count and key values, then resume incremental syncs.
 
 For staged append-dedup refreshes, SQLite, PostgreSQL, and MySQL preserve existing values for fields omitted from an update. An explicit `null` updates the field to null. SQLite and PostgreSQL publish newly discovered fields with the refreshed data.

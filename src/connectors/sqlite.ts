@@ -111,6 +111,8 @@ interface DestinationStreamTable {
   generationId: number;
   minimumGenerationId: number;
   knownColumns: Set<string>;
+  existingAffinities: Map<string, 'numeric' | 'text'>;
+  numericText?: Database.Statement<[string, number]>;
   stagedTargetColumns: Set<string>;
   stagedColumnTypes: Map<string, string>;
   logicalColumns: Map<string, string>;
@@ -653,9 +655,13 @@ function buildDestinationTables(
       throw new ConfigurationError(`minimum_generation_id for stream ${configured.stream.name} cannot exceed generation_id`);
     }
     const writeTable = overwrite ? temporaryTableName(targetTable) : targetTable;
-    const knownColumns = overwrite ? new Set<string>() : tableExists(database, targetTable)
-      ? new Set(tableColumns(database, targetTable).map((column) => column.name))
-      : new Set<string>();
+    const existing = !overwrite && tableExists(database, targetTable) ? tableColumns(database, targetTable) : [];
+    const strict = existing.length > 0 && sqliteTableIsStrict(database, targetTable);
+    const existingAffinities = new Map<string, 'numeric' | 'text'>();
+    for (const column of existing) {
+      const affinity = coerciveAffinity(column.type, strict);
+      if (affinity) existingAffinities.set(sqliteIdentifierKey(column.name), affinity);
+    }
     return {
       configured,
       targetTable,
@@ -669,7 +675,8 @@ function buildDestinationTables(
       primaryKey,
       generationId,
       minimumGenerationId,
-      knownColumns,
+      knownColumns: new Set(existing.map((column) => column.name)),
+      existingAffinities,
       stagedTargetColumns: new Set(),
       stagedColumnTypes: new Map(),
       logicalColumns,
@@ -848,7 +855,7 @@ function createOrUpdateTable(database: Database.Database, table: DestinationStre
     const key = sqliteIdentifierKey(name);
     if (key !== '_airbyte_generation_id' && !table.logicalColumns.has(key)) columns.push(quoteIdentifier(name));
   }
-  if (columns.length === 0) columns.push(`${quoteIdentifier('_airbyte_payload')} TEXT`);
+  if (columns.length === 0) columns.push(quoteIdentifier('_airbyte_payload'));
   if (table.deduplicate) {
     columns.push(`${quoteIdentifier('_airbyte_generation_id')} INTEGER NOT NULL DEFAULT 0`);
   }
@@ -872,16 +879,23 @@ function createOrUpdateTable(database: Database.Database, table: DestinationStre
 }
 
 function ensureColumns(database: Database.Database, table: DestinationStreamTable, data: JsonObject): void {
-  for (const name of Object.keys(data)) {
+  const names = Object.keys(data);
+  const truncate = table.acceptsTruncate && isCdcTruncate(data);
+  const deleting = table.acceptsDeletes && isCdcTombstone(data);
+  for (const name of names) {
     if (table.deduplicate && sqliteIdentifierKey(name) === '_airbyte_generation_id') {
       throw new ConfigurationError(`SQLite append_dedup stream ${table.configured.stream.name} uses the reserved column _airbyte_generation_id`);
     }
     registerSqliteColumn(table.logicalColumns, name, table.configured.stream.name);
+    if (table.existingAffinities.size && table.propertySchemas[name]?.type === undefined
+      && !truncate && (!deleting || table.primaryKey.includes(name))) {
+      validateDynamicValue(database, table, name, data[name]!);
+    }
   }
-  for (const [name, value] of Object.entries(data)) {
+  for (const name of names) {
     if (hasSqliteColumn(table.knownColumns, name)) continue;
-    const propertySchema = Object.hasOwn(table.propertySchemas, name) ? table.propertySchemas[name] ?? {} : inferSchema(value);
-    const type = sqlType(propertySchema, sqliteTableIsStrict(database, table.writeTable));
+    // A later row can supply a different JSON type, even after a restart.
+    const type = sqlType(table.propertySchemas[name], sqliteTableIsStrict(database, table.writeTable));
     database.prepare(`ALTER TABLE ${quoteIdentifier(table.writeTable)} ADD COLUMN ${quoteIdentifier(name)} ${type}`).run();
     table.knownColumns.add(name);
     if (table.stagedGenerationMerge) table.stagedColumnTypes.set(name, type);
@@ -917,9 +931,12 @@ function insertRecord(database: Database.Database, table: DestinationStreamTable
   const values = entries.length === 0
     ? [JSON.stringify(data)]
     : entries.map(([name, value]) => {
-      const schema = Object.hasOwn(table.propertySchemas, name) ? table.propertySchemas[name] : undefined;
-      return schema !== undefined && isFlexibleScalarSchema(schema) && typeof value === 'number' && Number.isSafeInteger(value)
-        ? BigInt(value) : sqliteValue(value);
+      const schema = table.propertySchemas[name];
+      if (schema?.type === undefined || isFlexibleScalarSchema(schema)) {
+        if (typeof value === 'number' && Number.isSafeInteger(value)) return BigInt(value);
+        if (typeof value === 'boolean') return value ? 1n : 0n;
+      }
+      return sqliteValue(value);
     });
   if (table.deduplicate) {
     for (const key of table.primaryKey) {
@@ -983,17 +1000,35 @@ function selectStreamFields(data: JsonObject, schema: JsonObject): JsonObject {
   return projectAirbyteRecordData(data, schema);
 }
 
-
-function inferSchema(value: JsonValue): JsonObject {
-  if (typeof value === 'boolean') return { type: 'boolean' };
-  if (typeof value === 'number') return { type: Number.isInteger(value) ? 'integer' : 'number' };
-  if (typeof value === 'object' && value !== null) return { type: Array.isArray(value) ? 'array' : 'object' };
-  return { type: 'string' };
+function coerciveAffinity(declaration: string, strict: boolean): 'numeric' | 'text' | undefined {
+  const type = declaration.trim().toUpperCase();
+  if (type === '' || (strict && type === 'ANY')) return undefined;
+  if (type.includes('INT')) return 'numeric';
+  if (/CHAR|CLOB|TEXT/u.test(type)) return 'text';
+  return type.includes('BLOB') ? undefined : 'numeric';
 }
 
-function sqlType(schema: JsonObject, strict = false): string {
+function validateDynamicValue(
+  database: Database.Database, table: DestinationStreamTable, name: string, value: JsonValue,
+): void {
+  const affinity = table.existingAffinities.get(sqliteIdentifierKey(name));
+  let coerced = affinity === 'text' && (typeof value === 'number' || typeof value === 'boolean');
+  if (affinity === 'numeric' && typeof value === 'string') {
+    // CAST gives the comparison numeric affinity. SQLite sorts all remaining
+    // text above every number, including positive infinity.
+    table.numericText ??= database.prepare<[string, number]>('SELECT ? <= CAST(? AS NUMERIC)').pluck();
+    coerced = table.numericText.get(value, Infinity) === 1;
+  }
+  if (coerced) {
+    throw new ConfigurationError(
+      `SQLite column ${table.targetTable}.${name} would change the value type. Use an untyped column or STRICT ANY, or run a full refresh with overwrite.`,
+    );
+  }
+}
+
+function sqlType(schema: JsonObject | undefined, strict = false): string {
   // An untyped column and STRICT ANY both preserve numbers and text without affinity conversion.
-  if (isFlexibleScalarSchema(schema)) return strict ? 'ANY' : '';
+  if (schema?.type === undefined || isFlexibleScalarSchema(schema)) return strict ? 'ANY' : '';
   const rawType = schema.type;
   const types = Array.isArray(rawType) ? rawType.filter((type) => type !== 'null') : [rawType];
   const type = types[0];
@@ -1020,9 +1055,7 @@ function validateFlexibleColumns(
     if (!isFlexibleScalarSchema(schema)) continue;
     const column = byName.get(sqliteIdentifierKey(name));
     if (column === undefined) continue;
-    const type = column.type.trim().toUpperCase();
-    const preservesValues = strict ? type === 'ANY'
-      : type === '' || type.includes('BLOB') && !/INT|CHAR|CLOB|TEXT/u.test(type);
+    const preservesValues = strict ? column.type.trim().toUpperCase() === 'ANY' : !coerciveAffinity(column.type, strict);
     if (!preservesValues) {
       throw new ConfigurationError(`SQLite column ${tableName}.${name} needs an untyped column or STRICT ANY to preserve numbers and text`);
     }
