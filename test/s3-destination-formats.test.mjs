@@ -3,7 +3,8 @@ import { Readable } from 'node:stream';
 import { gunzipSync } from 'node:zlib';
 import test from 'node:test';
 import avro from 'avsc';
-import { parquetReadObjects } from 'hyparquet';
+import { readParquet } from 'parquet-typescript';
+import { variantDecode } from 'parquet-typescript/internal';
 import { S3Destination } from '../dist/connectors/s3-destination.js';
 
 function storage() {
@@ -58,8 +59,8 @@ async function decode(format, body, compression) {
     return undefined;
   }
   if (format === 'avro') return collect(Readable.from([bytes]).pipe(new avro.streams.BlockDecoder()));
-  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-  return parquetReadObjects({ file: buffer });
+  const rows = await readParquet(bytes);
+  return rows.map((row) => ({ ...row, _airbyte_data: variantDecode.decodeVariant(row._airbyte_data) }));
 }
 
 for (const [format, compression] of [['jsonl', 'gzip'], ['csv', 'none'], ['avro', 'deflate'], ['parquet', 'UNCOMPRESSED']]) {

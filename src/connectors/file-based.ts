@@ -12,7 +12,7 @@ import { featherBatches } from './feather-reader.js';
 import jsonTokenParser from 'stream-json/web/parser.js';
 import pick from 'stream-json/web/filters/pick.js';
 import streamArray from 'stream-json/web/streamers/stream-array.js';
-import type { AsyncBuffer } from 'hyparquet';
+import type { RangeFile } from 'parquet-typescript';
 import { parseAllDocuments } from 'yaml';
 import type * as yauzl from 'yauzl';
 import { compileFileUploaderPolicy, stageFileResponse } from './file-uploader.js';
@@ -2300,45 +2300,16 @@ async function* readParquetRecords(
 ): AsyncGenerator<JsonObject> {
   throwIfAborted(context.signal);
   if (maxRecords !== undefined && maxRecords <= 0) return;
-  const [{ parquetMetadataAsync, parquetReadObjects }, { compressors: parquetCompressors }] = await Promise.all([
-    import('hyparquet'), import('hyparquet-compressors'),
-  ]).catch((error) => rethrowDriverError(error, ['hyparquet', 'hyparquet-compressors']));
+  const { readParquetRows } = await import('./parquet-reader.js')
+    .catch((error) => rethrowDriverError(error, ['parquet-typescript']));
   try {
-    const file = await createParquetAsyncBuffer(context);
-    const metadata = await parquetMetadataAsync(file);
-    const columns = options.columns === undefined
-      ? undefined
-      : stringArray(options.columns, 'Parquet reader_options.columns');
-    let rowStart = 0;
-    let emitted = 0;
-    for (const rowGroup of metadata.row_groups) {
-      throwIfAborted(context.signal);
-      const rowCount = Number(rowGroup.num_rows);
-      const rowEnd = rowStart + rowCount;
-      if (!Number.isSafeInteger(rowCount) || rowCount < 0 || !Number.isSafeInteger(rowEnd)) {
-        throw new ConfigurationError(`Parquet file ${safeFileUri(context.file.uri)} contains an unsupported row count`);
-      }
-      const remaining = maxRecords === undefined ? rowCount : maxRecords - emitted;
-      const requestedEnd = Math.min(rowEnd, rowStart + remaining);
-      if (requestedEnd > rowStart) {
-        const rows = await parquetReadObjects({
-          file,
-          metadata,
-          rowStart,
-          rowEnd: requestedEnd,
-          rowFormat: 'object',
-          compressors: parquetCompressors,
-          ...(columns === undefined ? {} : { columns }),
-        });
-        for (const row of rows) {
-          throwIfAborted(context.signal);
-          yield parquetRowToJsonObject(row, safeFileUri(context.file.uri));
-          emitted += 1;
-          if (maxRecords !== undefined && emitted >= maxRecords) return;
-        }
-      }
-      rowStart = rowEnd;
-    }
+    const file = await createParquetRangeFile(context);
+    const uri = safeFileUri(context.file.uri);
+    yield* readParquetRows(file, uri, {
+      ...(options.columns === undefined ? {} : { columns: stringArray(options.columns, 'Parquet reader_options.columns') }),
+      ...(maxRecords === undefined ? {} : { limit: maxRecords }),
+      ...(context.signal === undefined ? {} : { signal: context.signal }),
+    });
   } catch (error) {
     throwIfAborted(context.signal);
     if (error instanceof ConfigurationError || error instanceof SyntaxError) throw error;
@@ -2346,10 +2317,14 @@ async function* readParquetRecords(
   }
 }
 
-async function createParquetAsyncBuffer(context: FileBasedParserContext): Promise<AsyncBuffer> {
+async function createParquetRangeFile(context: FileBasedParserContext): Promise<RangeFile> {
   const fileSize = context.file.sizeBytes;
   if (fileSize === undefined || context.reader.readFileRange === undefined) {
-    return toArrayBuffer(await readFileBytes(context));
+    const bytes = await readFileBytes(context);
+    return {
+      size: bytes.byteLength,
+      async read(offset, length) { return bytes.subarray(offset, offset + length); },
+    };
   }
 
   let fullFileBytes: Promise<Uint8Array> | undefined;
@@ -2365,8 +2340,10 @@ async function createParquetAsyncBuffer(context: FileBasedParserContext): Promis
   };
 
   return {
-    byteLength: fileSize,
-    async slice(startByte, endByte = fileSize) {
+    size: fileSize,
+    async read(startByte, length, signal) {
+      const endByte = startByte + length;
+      signal?.throwIfAborted();
       throwIfAborted(context.signal);
       validateFileByteRange(startByte, endByte, fileSize);
       if (rangeReadsSupported) {
@@ -2375,18 +2352,18 @@ async function createParquetAsyncBuffer(context: FileBasedParserContext): Promis
           context.file,
           startByte,
           endByte,
-          context.signal,
+          signal ?? context.signal,
         );
         if (bytes !== undefined) {
           if (bytes.byteLength !== endByte - startByte) {
             throw new ConfigurationError(`Parquet file ${safeFileUri(context.file.uri)} returned an incomplete byte range`);
           }
-          return toArrayBuffer(bytes);
+          return bytes;
         }
         rangeReadsSupported = false;
       }
       const bytes = await readWholeFile();
-      return toArrayBuffer(bytes.subarray(startByte, endByte));
+      return bytes.subarray(startByte, endByte);
     },
   };
 }
@@ -2785,54 +2762,6 @@ function validateColumnSelection(value: unknown, label: string): void {
     throw new ConfigurationError(`${label} must contain non-empty column names`);
   }
   if (new Set(columns).size !== columns.length) throw new ConfigurationError(`${label} must not contain duplicates`);
-}
-
-function parquetRowToJsonObject(row: Record<string, unknown>, file: string): JsonObject {
-  const result: JsonObject = {};
-  for (const [key, value] of Object.entries(row)) {
-    defineJsonProperty(result, key, parquetValueToJson(value, `${file}.${key}`));
-  }
-  return result;
-}
-
-function parquetValueToJson(value: unknown, location: string, depth = 0): JsonValue {
-  if (depth > 64) throw new SyntaxError(`Parquet value at ${location} is nested too deeply`);
-  if (value === null || value === undefined) return null;
-  if (typeof value === 'string' || typeof value === 'boolean') return value;
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value === 'bigint') {
-    return value <= BigInt(Number.MAX_SAFE_INTEGER) && value >= BigInt(Number.MIN_SAFE_INTEGER)
-      ? Number(value)
-      : value.toString();
-  }
-  if (value instanceof Date) return Number.isFinite(value.valueOf()) ? value.toISOString() : null;
-  if (value instanceof Uint8Array) return Buffer.from(value).toString('base64');
-  if (value instanceof ArrayBuffer) return Buffer.from(value).toString('base64');
-  if (ArrayBuffer.isView(value)) {
-    if (value instanceof DataView) {
-      return Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString('base64');
-    }
-    return Array.from(value as unknown as ArrayLike<unknown>, (entry, index) =>
-      parquetValueToJson(entry, `${location}[${index}]`, depth + 1));
-  }
-  if (Array.isArray(value)) {
-    return value.map((entry, index) => parquetValueToJson(entry, `${location}[${index}]`, depth + 1));
-  }
-  if (value instanceof Map) {
-    const result: JsonObject = {};
-    for (const [key, entry] of value) {
-      defineJsonProperty(result, String(key), parquetValueToJson(entry, `${location}.${String(key)}`, depth + 1));
-    }
-    return result;
-  }
-  if (isObject(value)) {
-    const result: JsonObject = {};
-    for (const [key, entry] of Object.entries(value)) {
-      defineJsonProperty(result, key, parquetValueToJson(entry, `${location}.${key}`, depth + 1));
-    }
-    return result;
-  }
-  throw new SyntaxError(`Parquet value at ${location} cannot be represented as JSON`);
 }
 
 function compileStreamConfigs(
@@ -3622,10 +3551,6 @@ async function collectByteChunks(
     offset += part.byteLength;
   }
   return result;
-}
-
-function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  return Uint8Array.from(bytes).buffer;
 }
 
 async function* emptyBytes(): AsyncGenerator<Uint8Array> {

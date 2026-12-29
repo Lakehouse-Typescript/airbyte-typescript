@@ -6,7 +6,8 @@ import {
   tableFromArrays, tableToIPC, vectorFromArray,
 } from 'arrow-typescript';
 import avro from 'avsc';
-import { parquetWriteBuffer } from 'hyparquet-writer';
+import { writeParquet, writeParquetStream } from 'parquet-typescript';
+import { parquetWrite, variantEncode } from 'parquet-typescript/internal';
 import xlsx from 'node-xlsx';
 import { FileBasedSource } from '../dist/connectors/file-based.js';
 
@@ -83,9 +84,8 @@ test('reads binary Avro, Excel, Feather and Parquet files with schema inference'
     ['avro', await avroFile(rows), {}],
     ['excel', xlsx.build([{ name: 'Data', data: [['id', 'name'], [1, 'A01'], [2, 'B02']] }]), { sheet_name: 'Data' }],
     ['feather', tableToIPC(tableFromArrays({ id: [1, 2], name: ['A01', 'B02'] }), 'file'), { columns: ['name', 'id'] }],
-    ['parquet', Buffer.from(parquetWriteBuffer({ columnData: [
-      { name: 'id', data: [1, 2], type: 'INT32' }, { name: 'name', data: ['A01', 'B02'], type: 'STRING' },
-    ] })), { columns: ['name', 'id'] }],
+    ['parquet', writeParquet([{ name: 'id', type: 'int' }, { name: 'name', type: 'string' }], rows),
+      { columns: ['name', 'id'] }],
   ];
   for (const [format, bytes, options] of buffers) {
     const { source, config } = fixture(format, bytes, options);
@@ -127,11 +127,20 @@ test('preserves nested Feather values and large integers, and types empty files'
 });
 
 test('reads nested Parquet values and Excel headers with selected columns', async () => {
-  const parquet = fixture('parquet', Buffer.from(parquetWriteBuffer({ columnData: [
-    { name: 'id', data: [1n, 9007199254740993n], type: 'INT64' },
-    { name: 'timestamp', data: [new Date('2025-01-01Z'), new Date('2025-02-01Z')], type: 'TIMESTAMP' },
-    { name: 'detail', data: [{ label: 'A01', tags: ['a', 'b'] }, { label: 'B02', tags: [] }], type: 'JSON' },
-  ] })));
+  const { bytes } = parquetWrite.encodeParquetColumns({
+    schema: [
+      { name: 'table', num_children: 3 },
+      { name: 'id', type: 'INT64', repetition_type: 'REQUIRED' },
+      { name: 'timestamp', type: 'INT64', repetition_type: 'REQUIRED', converted_type: 'TIMESTAMP_MILLIS' },
+      { name: 'detail', type: 'BYTE_ARRAY', repetition_type: 'REQUIRED', logical_type: { type: 'JSON' } },
+    ],
+    columns: [
+      { name: 'id', data: [1n, 9007199254740993n] },
+      { name: 'timestamp', data: [1735689600000n, 1738368000000n] },
+      { name: 'detail', data: [Buffer.from('{"label":"A01","tags":["a","b"]}'), Buffer.from('{"label":"B02","tags":[]}')] },
+    ],
+  });
+  const parquet = fixture('parquet', bytes);
   assert.deepEqual((await read(parquet.source, parquet.config)).rows, [
     { id: 1, timestamp: '2025-01-01T00:00:00.000Z', detail: { label: 'A01', tags: ['a', 'b'] } },
     { id: '9007199254740993', timestamp: '2025-02-01T00:00:00.000Z', detail: { label: 'B02', tags: [] } },
@@ -208,8 +217,57 @@ test('Excel reports missing sheets, selected columns and oversized rows', async 
   ]);
 });
 
+test('projects Parquet row groups and preserves nested dates, binary, decimals and VARIANT', async () => {
+  const schema = [
+    { name: 'unused', type: 'string' },
+    { name: 'detail', type: { type: 'struct', fields: [
+      { name: 'days', type: { type: 'list', element: 'date' } },
+      { name: 'instants', type: { type: 'map', key: 'string', value: 'timestamp_ns' } },
+      { name: 'bytes', type: 'binary' },
+      { name: 'price', type: 'decimal(18,2)' },
+    ] } },
+    { name: 'data', type: 'variant' },
+  ];
+  const records = [
+    { unused: 'ignore', detail: { days: [-1, null], instants: new Map([['before', -1n]]),
+      bytes: Buffer.from([0, 255]), price: '90071992547409.91' },
+      data: variantEncode.encodeVariant({ id: 9007199254740993n, tags: ['a', null] }) },
+    { unused: 'ignore', detail: null, data: null },
+  ];
+  const bytes = Buffer.concat(await Array.fromAsync(writeParquetStream(schema, records, { batchRows: 1 })));
+  const { source, config } = fixture('parquet', bytes, { columns: ['data', 'detail'] },
+    { max_records_for_schema_inference: 1 });
+  const catalog = await source.discover(config);
+  assert.equal(catalog.streams[0].json_schema.properties.unused, undefined);
+  assert.deepEqual((await read(source, config)).rows, [
+    { detail: { days: ['1969-12-31T00:00:00.000Z', null], instants: { before: '1969-12-31T23:59:59.999Z' },
+      bytes: 'AP8=', price: '90071992547409.91' }, data: { id: '9007199254740993', tags: ['a', null] } },
+    { detail: null, data: null },
+  ]);
+});
+
+test('Parquet projection reads only the requested remote data ranges', async () => {
+  const bytes = writeParquet([{ name: 'id', type: 'int' }, { name: 'payload', type: 'binary' }],
+    [{ id: 7, payload: new Uint8Array(1024 * 1024) }], { compression: 'uncompressed' });
+  let fetched = 0;
+  const source = new FileBasedSource({ reader: {
+    async *listFiles() {
+      yield { uri: 'memory://data.parquet', name: 'data.parquet', relativePath: 'data.parquet',
+        modifiedAt: '2025-01-01T00:00:00.000Z', sizeBytes: bytes.length };
+    },
+    async openFile() { assert.fail('unexpected full file read'); },
+    async readFileRange(_configuration, _file, start, end) {
+      fetched += end - start;
+      return bytes.subarray(start, end);
+    },
+  } });
+  const config = { streams: [{ name: 'items', format: 'parquet', globs: ['*'], reader_options: { columns: ['id'] } }] };
+  assert.deepEqual((await read(source, config)).rows, [{ id: 7 }]);
+  assert.ok(fetched < bytes.length / 4, 'the 1 MiB payload stays remote');
+});
+
 test('Parquet falls back to full reads and rejects incomplete or changed ranges', async () => {
-  const bytes = Buffer.from(parquetWriteBuffer({ columnData: [{ name: 'id', data: [1, 2], type: 'INT32' }] }));
+  const bytes = writeParquet([{ name: 'id', type: 'int' }], [{ id: 1 }, { id: 2 }]);
   let rangeReads = 0, fullReads = 0, mode = 'fallback';
   const file = { uri: 'memory://data.parquet', name: 'data.parquet', relativePath: 'data.parquet',
     modifiedAt: '2025-01-01T00:00:00.000Z', sizeBytes: bytes.length };

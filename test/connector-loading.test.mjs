@@ -53,7 +53,7 @@ test('connector specs load independently of warehouse and file format drivers', 
   const script = `
     import { registerHooks } from 'node:module';
     const drivers = new Set(['snowflake-sdk', '@databricks/sql', '@google-cloud/bigquery',
-      'node-xlsx', 'arrow-typescript', 'avsc', 'yauzl', 'hyparquet', 'hyparquet-compressors']);
+      'node-xlsx', 'arrow-typescript', 'avsc', 'yauzl', 'parquet-typescript', 'parquet-typescript/internal']);
     registerHooks({
       resolve(specifier, context, next) {
         if (drivers.has(specifier)) throw new Error('Unexpected import: ' + specifier);

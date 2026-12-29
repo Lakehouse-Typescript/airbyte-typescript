@@ -2,8 +2,8 @@ import { createRequire } from 'node:module';
 import { ConfigurationError } from '../core/errors.js';
 import type { BuiltinConnectorName, ConnectorRole } from './load-connector.js';
 
-const fileReader = ['avsc', 'hyparquet', 'hyparquet-compressors', 'yauzl', 'node-xlsx', 'arrow-typescript'];
-const fileWriter = ['avsc', 'hyparquet', 'hyparquet-writer', 'hysnappy', 'lzo1x', 'compress-utils'];
+const fileReader = ['avsc', 'parquet-typescript', 'yauzl', 'node-xlsx', 'arrow-typescript'];
+const fileWriter = ['avsc', 'parquet-typescript', 'hysnappy', 'compress-utils'];
 const s3 = ['@aws-sdk/client-s3', '@aws-sdk/client-sts'];
 const google = ['google-auth-library'];
 const gcs = ['@google-cloud/storage', ...google];

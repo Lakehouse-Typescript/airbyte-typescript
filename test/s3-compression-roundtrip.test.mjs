@@ -3,10 +3,9 @@ import { Readable } from 'node:stream';
 import test from 'node:test';
 import { crc32 } from 'node:zlib';
 import avro from 'avsc';
-import { parquetReadObjects } from 'hyparquet';
-import { compressors } from 'hyparquet-compressors';
+import { readParquetLayout, writeParquet } from 'parquet-typescript';
+import { FileBasedSource } from '../dist/connectors/file-based.js';
 import { snappyUncompress } from 'hysnappy';
-import { lzo1xDecompress } from 'lzo1x';
 import { S3Destination } from '../dist/connectors/s3-destination.js';
 
 const catalog = { streams: [{
@@ -78,11 +77,36 @@ for (const codec of ['snappy', 'bzip2', 'xz', 'zstandard']) {
   });
 }
 
-for (const codec of ['SNAPPY', 'GZIP', 'BROTLI', 'LZO', 'LZ4', 'LZ4_RAW', 'ZSTD']) {
+for (const codec of ['UNCOMPRESSED', 'SNAPPY', 'GZIP', 'BROTLI', 'LZO', 'LZ4', 'LZ4_RAW', 'ZSTD']) {
   test('S3 round-trips Parquet ' + codec + ' pages', async () => {
+    if (codec === 'LZO') {
+      try {
+        writeParquet([{ name: 'id', type: 'int' }], [{ id: 1 }], { compression: 'lzo' });
+      } catch (error) {
+        assert.match(error.message, /Unsupported Parquet compression codec lzo/i);
+        await assert.rejects(write('parquet', codec), (failure) => {
+          assert.match(failure.message, /LZO write support/u);
+          return true;
+        });
+        return;
+      }
+    }
     const body = await write('parquet', codec);
-    const file = body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength);
-    const rows = await parquetReadObjects({ file, compressors: { ...compressors, LZO: lzo1xDecompress } });
+    const { metadata } = await readParquetLayout(body);
+    for (const column of metadata.row_groups[0].columns) assert.equal(column.meta_data.codec, codec);
+    const source = new FileBasedSource({ reader: {
+      async *listFiles() {
+        yield { uri: 'memory://items.parquet', relativePath: 'items.parquet', name: 'items.parquet',
+          modifiedAt: '2025-01-01T00:00:00Z', sizeBytes: body.length };
+      },
+      async *openFile() { yield body; },
+    } });
+    const config = { streams: [{ name: 'items', format: 'parquet', globs: ['*'] }] };
+    const result = await collect(source.read(config, catalog));
+    const rows = result.filter(message => message.type === 'RECORD').map(message => message.record.data);
+    assert.equal(rows[0]._airbyte_extracted_at, '1970-01-01T00:00:00.001Z');
+    assert.equal(typeof rows[0]._airbyte_generation_id, 'number');
+    assert.equal(typeof rows[0]._airbyte_meta, 'object');
     assert.deepEqual(rows.map(row => row._airbyte_data), [{ id: 42, name: 'User01' }]);
   });
 }

@@ -15,7 +15,7 @@ const source = await loadConnector('postgres', 'source');
 console.log(await source.spec());
 ```
 
-For projects migrating from the combined root, move connector imports to the entry points shown in the examples below. Use `airbyte-typescript/control-plane` with `npm install pg @types/pg` for the combined store API. The local SQLite service starts with `npx airbyte serve` from the base install. For the standalone file reader, install `avsc hyparquet hyparquet-compressors yauzl node-xlsx arrow-typescript` and import `airbyte-typescript/connectors/file-based`.
+For projects migrating from the combined root, move connector imports to the entry points shown in the examples below. Use `airbyte-typescript/control-plane` with `npm install pg @types/pg` for the combined store API. The local SQLite service starts with `npx airbyte serve` from the base install. For the standalone file reader, install `avsc parquet-typescript yauzl node-xlsx arrow-typescript` and import `airbyte-typescript/connectors/file-based`.
 
 To keep the complete set of classes together, run `npx airbyte drivers all`, install the packages it lists and change the import path to `airbyte-typescript/all`. The CLI prints install commands for review. Your package manager controls installation and lockfiles.
 
@@ -738,6 +738,8 @@ Grant the token record-read, comment-read, and base-schema access scopes require
 ## Build file-based sources
 
 `FileBasedSource` combines a file reader with format parsers. The built-in local reader supports path globs, and `HttpsFileStreamReader` reads files from HTTPS URLs. CSV, JSON, JSON Lines, Avro, Excel, Excel Binary Workbook, fixed-width, Feather, YAML, and Parquet parsers infer stream schemas and checkpoint file changes during incremental syncs.
+
+Install `parquet-typescript` for Parquet reads and writes. Set `reader_options.columns` to select the columns to fetch from remote storage. Parquet dates and timestamps use ISO strings, decimals keep their full precision as strings, and binary values use base64. A destination writes `_airbyte_meta` and `_airbyte_data` as VARIANT columns so nested fields round-trip as JSON. For LZO output, use a release with LZO write support.
 
 Avro files and [Kafka Avro messages](#sync-kafka-topics) preserve signed 64-bit `long` values. Safe integers stay JSON numbers. Larger magnitudes use exact decimal strings, such as `"9007199254740993"`. Use `BigInt(row.id)` for integer arithmetic across both representations.
 

@@ -45,7 +45,7 @@ try {
   `;
   types(source);
   install('arrow-typescript@' + manifest.peerDependencies['arrow-typescript']);
-  for (const name of ['avsc', 'hyparquet', 'hyparquet-compressors', 'node-xlsx', 'yauzl']) {
+  for (const name of ['avsc', 'parquet-typescript', 'node-xlsx', 'yauzl']) {
     assert.equal(existsSync(join(cwd, 'node_modules', name, 'package.json')), false, name);
   }
   const feather = `
@@ -64,6 +64,23 @@ try {
   `;
   assert.equal(run(process.execPath, '--input-type=module', '-e', feather).trim(), '9007199254740993');
   types(feather);
+  install('parquet-typescript@' + manifest.peerDependencies['parquet-typescript']);
+  const parquet = `
+    import { FileBasedSource } from 'airbyte-typescript/connectors/file-based';
+    import { writeParquet } from 'parquet-typescript';
+    import { writeFile } from 'node:fs/promises';
+    await writeFile('orders.parquet', writeParquet([{ name: 'id', type: 'long' }], [{ id: 9007199254740993n }]));
+    const files = new FileBasedSource();
+    const config = { streams: [{ name: 'orders', format: 'parquet' }] };
+    const catalog = await files.discover(config);
+    for await (const message of files.read(config, { streams: [{
+      stream: catalog.streams[0], sync_mode: 'incremental', destination_sync_mode: 'append',
+    }] })) {
+      if (message.type === 'RECORD') console.log(message.record.data.id);
+    }
+  `;
+  assert.equal(run(process.execPath, '--input-type=module', '-e', parquet).trim(), '9007199254740993');
+  types(parquet);
   const names = JSON.parse(run(process.execPath, '--input-type=module', '-e', `
     import { connectorDrivers } from 'airbyte-typescript';
     console.log(JSON.stringify(connectorDrivers('postgres', 'source')));
@@ -78,7 +95,7 @@ try {
     const pg = new PostgresSource();
     console.log(await pg.spec());
   `);
-  console.log('Verified the packed core, JSONL sync, Arrow-only file import, PostgreSQL install and strict consumer declarations.');
+  console.log('Verified the packed core, JSONL sync, Arrow-only and Parquet file imports, PostgreSQL install and strict consumer declarations.');
 } finally {
   rmSync(cwd, { recursive: true, force: true });
 }

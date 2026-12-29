@@ -3,12 +3,9 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import { open, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { brotliCompressSync, createGzip, crc32, gzipSync } from 'node:zlib';
+import { createGzip, crc32 } from 'node:zlib';
 import avro from 'avsc';
-import { fileWriter, parquetWriteRows } from 'hyparquet-writer';
-import type { BasicType } from 'hyparquet-writer';
-import type { CompressionCodec as ParquetCompressionCodec } from 'hyparquet';
-import { lzo1xCompress } from 'lzo1x';
+import type { ParquetSchema, ParquetWriteOptions } from 'parquet-typescript';
 import { snappyCompress } from 'hysnappy';
 import { SyncError } from '../core/errors.js';
 import { rethrowDriverError } from '../runtime/drivers.js';
@@ -39,7 +36,6 @@ export type ObjectStorageParquetCompression = Extract<
 >;
 type AvroSchema = Parameters<typeof avro.createFileEncoder>[1];
 type AvroEncoder = InstanceType<typeof avro.streams.BlockEncoder>;
-type ParquetRecord = Record<string, unknown>;
 
 interface AvroValuePlan {
   schema: AvroSchema;
@@ -74,12 +70,12 @@ const RECORD_COLUMNS = [
   '_airbyte_data',
 ] as const;
 
-const parquetColumns: { name: string; type: BasicType }[] = [
-  { name: '_airbyte_raw_id', type: 'STRING' },
-  { name: '_airbyte_extracted_at', type: 'TIMESTAMP' },
-  { name: '_airbyte_generation_id', type: 'INT64' },
-  { name: '_airbyte_meta', type: 'VARIANT' },
-  { name: '_airbyte_data', type: 'VARIANT' },
+const parquetColumns: ParquetSchema = [
+  { name: '_airbyte_raw_id', type: 'string' },
+  { name: '_airbyte_extracted_at', type: 'timestamptz' },
+  { name: '_airbyte_generation_id', type: 'long' },
+  { name: '_airbyte_meta', type: 'variant' },
+  { name: '_airbyte_data', type: 'variant' },
 ];
 
 export class ObjectStorageStreamWriter {
@@ -94,7 +90,7 @@ export class ObjectStorageStreamWriter {
   private fileHandle: Awaited<ReturnType<typeof open>> | undefined;
   private avroEncoder: AvroEncoder | undefined;
   private avroTask: Promise<void> | undefined;
-  private parquetQueue: AsyncBoundedQueue<ParquetRecord> | undefined;
+  private parquetQueue: AsyncBoundedQueue<AirbyteEnvelope> | undefined;
   private parquetTask: Promise<void> | undefined;
   private disposed = false;
 
@@ -138,7 +134,7 @@ export class ObjectStorageStreamWriter {
         });
       });
     } else {
-      await this.requireParquetQueue().push(parquetRecord(output));
+      await this.requireParquetQueue().push(output);
     }
     this.currentRows += 1;
     this.currentBytes += estimatedBytes;
@@ -196,18 +192,24 @@ export class ObjectStorageStreamWriter {
       return;
     }
 
-    const queue = new AsyncBoundedQueue<ParquetRecord>(2048);
+    const [{ writeParquetStream, ParquetError }, { variantEncode }] = await Promise.all([
+      import('parquet-typescript'), import('parquet-typescript/internal'),
+    ]).catch((error) => rethrowDriverError(error, ['parquet-typescript']));
+    const queue = new AsyncBoundedQueue<AirbyteEnvelope>(2048);
     this.parquetQueue = queue;
-    const { codec, compressors } = await parquetCompressionOptions(this.settings.compression as ObjectStorageParquetCompression);
-    this.parquetTask = Promise.resolve(parquetWriteRows({
-      writer: fileWriter(path),
-      rows: queue,
-      columns: parquetColumns,
-      codec,
-      compressors,
-      rowGroupSize: this.settings.parquetRowGroupSize,
-      pageSize: 1024 * 1024,
-    })).then(() => undefined).catch((error: unknown) => {
+    const compression = this.settings.compression.toLowerCase() as NonNullable<ParquetWriteOptions['compression']>;
+    const chunks = writeParquetStream(parquetColumns, parquetRecords(queue, variantEncode.encodeVariant), {
+      compression,
+      batchRows: this.settings.parquetRowGroupSize,
+      pageSizeBytes: 1024 * 1024,
+    });
+    const output = createWriteStream(path, { flags: 'wx', mode: 0o600 });
+    output.on('error', (error) => queue.fail(error));
+    this.parquetTask = pipeline(chunks, output).catch((error: unknown) => {
+      if (this.settings.compression === 'LZO' && error instanceof ParquetError &&
+          error.icebergCode === 'UNSUPPORTED_FEATURE') {
+        error = new SyncError('Install a parquet-typescript release with LZO write support', { cause: error });
+      }
       queue.fail(error);
       throw error;
     });
@@ -267,7 +269,7 @@ export class ObjectStorageStreamWriter {
     return this.avroEncoder;
   }
 
-  private requireParquetQueue(): AsyncBoundedQueue<ParquetRecord> {
+  private requireParquetQueue(): AsyncBoundedQueue<AirbyteEnvelope> {
     if (this.parquetQueue === undefined) {
       throw new SyncError('Object-storage Parquet writer is not open');
     }
@@ -283,12 +285,16 @@ export interface AirbyteEnvelope extends JsonObject {
   _airbyte_data: JsonObject;
 }
 
-function parquetRecord(envelope: AirbyteEnvelope): ParquetRecord {
-  return {
-    ...envelope,
-    _airbyte_extracted_at: new Date(envelope._airbyte_extracted_at),
-    _airbyte_generation_id: BigInt(envelope._airbyte_generation_id),
-  };
+async function* parquetRecords(rows: AsyncIterable<AirbyteEnvelope>, encodeVariant: (data: JsonObject) => unknown) {
+  for await (const row of rows) {
+    yield {
+      ...row,
+      _airbyte_extracted_at: BigInt(row._airbyte_extracted_at) * 1000n,
+      _airbyte_generation_id: BigInt(row._airbyte_generation_id),
+      _airbyte_meta: encodeVariant(row._airbyte_meta),
+      _airbyte_data: encodeVariant(row._airbyte_data),
+    };
+  }
 }
 
 function createAvroEnvelopeSchema(dataSchema: AvroSchema, recordName: string): AvroSchema {
@@ -643,55 +649,6 @@ function avroCompressionCodecs(codec: string): Record<string, AvroCodec> | undef
       );
     },
   };
-}
-
-interface ParquetCompressionOptions {
-  codec: ParquetCompressionCodec;
-  compressors: Partial<Record<ParquetCompressionCodec, (input: Uint8Array) => Uint8Array>>;
-}
-
-async function parquetCompressionOptions(
-  codec: ObjectStorageParquetCompression,
-): Promise<ParquetCompressionOptions> {
-  switch (codec) {
-    case 'UNCOMPRESSED':
-      return { codec, compressors: {} };
-    case 'SNAPPY':
-      return { codec, compressors: { SNAPPY: (input) => snappyCompress(input) } };
-    case 'GZIP':
-      return { codec, compressors: { GZIP: (input) => gzipSync(input) } };
-    case 'BROTLI':
-      return { codec, compressors: { BROTLI: (input) => brotliCompressSync(input) } };
-    case 'LZO':
-      return { codec, compressors: { LZO: (input) => lzo1xCompress(input) } };
-    case 'ZSTD': {
-      const zstd = await import('compress-utils/zstd/compress').catch((error) => rethrowDriverError(error, ['compress-utils']));
-      await zstd.preload();
-      return { codec, compressors: { ZSTD: (input) => zstd.compressSync(input) } };
-    }
-    case 'LZ4_RAW': {
-      const lz4 = await import('compress-utils/lz4_raw/compress').catch((error) => rethrowDriverError(error, ['compress-utils']));
-      await lz4.preload();
-      return { codec, compressors: { LZ4_RAW: (input) => lz4.compressSync(input) } };
-    }
-    case 'LZ4': {
-      const lz4 = await import('compress-utils/lz4_raw/compress').catch((error) => rethrowDriverError(error, ['compress-utils']));
-      await lz4.preload();
-      return {
-        codec,
-        compressors: {
-          LZ4: (input) => {
-            const compressed = lz4.compressSync(input);
-            const framed = Buffer.allocUnsafe(8 + compressed.byteLength);
-            framed.writeUInt32BE(input.byteLength, 0);
-            framed.writeUInt32BE(compressed.byteLength, 4);
-            framed.set(compressed, 8);
-            return framed;
-          },
-        },
-      };
-    }
-  }
 }
 
 function asError(error: unknown): Error {
