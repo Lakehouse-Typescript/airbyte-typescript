@@ -118,9 +118,9 @@ test('preserves nested Feather values and large integers, and types empty files'
   ]);
   const empty = fixture('feather', tableToIPC(table(true), 'file'));
   const properties = (await empty.source.discover(empty.config)).streams[0].json_schema.properties;
-  assert.deepEqual(properties.id.type, ['number', 'null']);
+  assert.deepEqual(properties.id.type, ['integer', 'string', 'null']);
   assert.deepEqual(properties.active.type, ['boolean', 'null']);
-  assert.equal(properties.timestamp.format, 'date-time');
+  assert.deepEqual(properties.timestamp, { type: ['number', 'null'] });
   assert.deepEqual(properties.tags.type, ['array', 'null']);
   assert.deepEqual(properties.detail.type, ['object', 'null']);
   assert.deepEqual((await read(empty.source, empty.config)).rows, []);

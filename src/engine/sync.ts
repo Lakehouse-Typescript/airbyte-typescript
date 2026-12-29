@@ -112,7 +112,7 @@ export interface SyncProgress {
 interface PendingCheckpoint {
   state: AirbyteStateMessage;
   destinationState: AirbyteStateMessage;
-  recordsPassed: number;
+  recordsPassed: number | undefined;
 }
 
 export class SyncAttemptError extends SyncError {
@@ -821,21 +821,6 @@ async function runLocalSyncWithLock(options: SyncOptions): Promise<SyncResult> {
       } else if (message.type === 'STATE') {
         // Keep the source checkpoint independent of objects passed to callbacks and destinations.
         const checkpointState = sourceCheckpoint!;
-        if (dataChannel) {
-          const recordCount = optionalNonNegativeStat(checkpointState.sourceStats?.recordCount) ?? 0;
-          recordsRead += recordCount;
-          recordsPassedToDestination += recordCount;
-          const descriptor = checkpointState.type === 'STREAM'
-            ? checkpointState.stream?.stream_descriptor
-            : undefined;
-          const key = descriptor === undefined
-            ? 'socket-global-checkpoint'
-            : streamKey(descriptor.name, descriptor.namespace);
-          recordsSinceCheckpointByStream.set(
-            key,
-            (recordsSinceCheckpointByStream.get(key) ?? 0) + recordCount,
-          );
-        }
         const currentStateType = stateType(checkpointState);
         if (emittedStateType !== undefined && emittedStateType !== currentStateType) {
           throw new SyncError('Source changed state type during a sync');
@@ -850,9 +835,16 @@ async function runLocalSyncWithLock(options: SyncOptions): Promise<SyncResult> {
             `Source changed checkpoint type from ${savedStateType} to ${currentStateType}. Reset all connection state before syncing.`,
           );
         }
-        const recordsPassed = snapshotCheckpointRecords(checkpointState, recordsSinceCheckpointByStream);
+        // Socket records bypass this process. An omitted count is unknown, even on an empty checkpoint.
+        const recordsPassed = dataChannel
+          ? checkpointCount(checkpointState.sourceStats?.recordCount, 'sourceStats.recordCount')
+          : snapshotCheckpointRecords(checkpointState, recordsSinceCheckpointByStream);
+        if (dataChannel && recordsPassed !== undefined) {
+          recordsRead += recordsPassed;
+          recordsPassedToDestination += recordsPassed;
+        }
         const routedState = routeCheckpointToDestination(checkpointState, destinationRoutes);
-        const adjustCount = dataChannel === undefined
+        const adjustCount = recordsPassed !== undefined && dataChannel === undefined
           && (options.transformRecord !== undefined || hasUnselectedStreams);
         const destinationState = adjustCount ? {
           ...routedState,
@@ -939,12 +931,17 @@ async function runLocalSyncWithLock(options: SyncOptions): Promise<SyncResult> {
       if (!isDeepStrictEqual(sourceStateFields(state), sourceStateFields(expected.destinationState))) {
         throw new SyncError('Destination returned a state different from the source checkpoint');
       }
-      const rejected = nonNegativeStat(state.destinationStats?.rejectedRecordCount);
-      const destinationRecordCount = optionalNonNegativeStat(state.destinationStats?.recordCount);
-      const recordsAtCheckpoint = destinationRecordCount
-        ?? expected.recordsPassed;
+      const reported = checkpointCount(state.destinationStats?.recordCount, 'destinationStats.recordCount');
+      const rejected = checkpointCount(state.destinationStats?.rejectedRecordCount, 'destinationStats.rejectedRecordCount') ?? 0;
+      if (reported !== undefined && expected.recordsPassed !== undefined && reported !== expected.recordsPassed) {
+        throw new SyncError(`Checkpoint destinationStats.recordCount was ${reported}, expected ${expected.recordsPassed}`);
+      }
+      const recordsAtCheckpoint = reported ?? expected.recordsPassed;
+      if (recordsAtCheckpoint !== undefined && rejected > recordsAtCheckpoint) {
+        throw new SyncError(`Checkpoint destinationStats.rejectedRecordCount was ${rejected}, expected at most ${recordsAtCheckpoint}`);
+      }
       recordsRejected += rejected;
-      recordsCommitted += Math.max(0, recordsAtCheckpoint - rejected);
+      if (recordsAtCheckpoint !== undefined) recordsCommitted += recordsAtCheckpoint - rejected;
       const acknowledgedSourceState = { ...expected.state };
       delete acknowledgedSourceState.destinationStats;
       if (state.destinationStats !== undefined) acknowledgedSourceState.destinationStats = state.destinationStats;
@@ -1218,12 +1215,11 @@ function traceSyncError(
   );
 }
 
-function nonNegativeStat(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
-}
-
-function optionalNonNegativeStat(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+function checkpointCount(value: number | undefined, field: string): number | undefined {
+  if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) {
+    throw new SyncError(`Checkpoint ${field} must be a non-negative safe integer`);
+  }
+  return value;
 }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {

@@ -189,7 +189,7 @@ for (const mode of ['STREAM', 'GLOBAL']) {
             assert.equal(message.state.sourceStats.recordCount, count, `${mode} seed ${seed}`);
             if (mode === 'GLOBAL') for (const key of delivered.keys()) delivered.set(key, 0);
             else delivered.set(name, 0);
-            yield message.state;
+            yield { ...message.state, destinationStats: { recordCount: count } };
           }
         }
       } };

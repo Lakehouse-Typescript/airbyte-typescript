@@ -10,7 +10,7 @@
 ## Move data
 
 - Read CSV files, Google Sheets and services such as GitHub, Shopify and Stripe.
-- Read Feather files with nested values and 64-bit integers. Infer the schema even for an empty file.
+- Read [Feather files and Arrow IPC streams](GUIDE.md#read-arrow-ipc-files-and-streams) with exact decimals, 64-bit IDs, nested values and timestamp precision. Discover fields even for an empty result.
 - Write records to local files, Google Sheets or Google Cloud Pub/Sub.
 
 ## Resume a sync

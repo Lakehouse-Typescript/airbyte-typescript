@@ -44,6 +44,26 @@ try {
     console.log(drivers, await source.spec());
   `;
   types(source);
+  install('arrow-typescript@' + manifest.peerDependencies['arrow-typescript']);
+  for (const name of ['avsc', 'hyparquet', 'hyparquet-compressors', 'node-xlsx', 'yauzl']) {
+    assert.equal(existsSync(join(cwd, 'node_modules', name, 'package.json')), false, name);
+  }
+  const feather = `
+    import { FileBasedSource } from 'airbyte-typescript/connectors/file-based';
+    import { tableFromArrays, tableToIPC } from 'arrow-typescript';
+    import { writeFile } from 'node:fs/promises';
+    await writeFile('orders.arrows', tableToIPC(tableFromArrays({ id: [9007199254740993n] }), 'stream'));
+    const files = new FileBasedSource();
+    const config = { streams: [{ name: 'orders', format: 'feather' }] };
+    const catalog = await files.discover(config);
+    for await (const message of files.read(config, { streams: [{
+      stream: catalog.streams[0], sync_mode: 'incremental', destination_sync_mode: 'append',
+    }] })) {
+      if (message.type === 'RECORD') console.log(message.record.data.id);
+    }
+  `;
+  assert.equal(run(process.execPath, '--input-type=module', '-e', feather).trim(), '9007199254740993');
+  types(feather);
   const names = JSON.parse(run(process.execPath, '--input-type=module', '-e', `
     import { connectorDrivers } from 'airbyte-typescript';
     console.log(JSON.stringify(connectorDrivers('postgres', 'source')));
@@ -58,7 +78,7 @@ try {
     const pg = new PostgresSource();
     console.log(await pg.spec());
   `);
-  console.log('Verified the packed core, JSONL sync, isolated PostgreSQL install and strict consumer declarations.');
+  console.log('Verified the packed core, JSONL sync, Arrow-only file import, PostgreSQL install and strict consumer declarations.');
 } finally {
   rmSync(cwd, { recursive: true, force: true });
 }

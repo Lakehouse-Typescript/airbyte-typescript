@@ -1,12 +1,12 @@
-# Airbyte TypeScript — Data connectors and incremental syncs
+# Airbyte TypeScript
 
-Build Airbyte connectors in TypeScript and sync files, databases and APIs from Node.js. Use the CLI for local transfers or define an HTTP source in YAML. Each sync saves checkpoints as the destination confirms delivery.
+Move data between files, databases and APIs with the Airbyte CLI for Node.js. You can also define an HTTP source in YAML or write your own connector in TypeScript.
 
 Node.js 22.15+ · [`airbyte-typescript` on npm](https://www.npmjs.com/package/airbyte-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
 
 ## Quick start
 
-Start in a fresh directory. These commands create two JSON Lines records, configure a source and destination, and run a full refresh.
+In a fresh directory, create a JSON Lines file with two records and sync it to `output.jsonl`.
 
 ```sh
 npm install airbyte-typescript
@@ -21,22 +21,22 @@ npx airbyte sync \
 cat output.jsonl
 ```
 
-Look for `Ada` and `Sam` in the `data` fields. Run the sync again and you’ll still see two records. The default overwrite mode replaces the selected stream on each refresh.
+You’ll see `Ada` and `Sam` in the `data` fields. Run the same sync again and you’ll still have two records. A full refresh replaces the selected stream by default.
 
 ## Choose connectors
 
-The base install includes JSONL, CSV, SQLite and the sync runtime. To connect PostgreSQL to an Iceberg destination, run these commands and copy each printed install command into your project.
+The base package includes JSONL, CSV, SQLite and the sync runtime. To copy PostgreSQL data into Iceberg tables on S3, ask the CLI which drivers you need.
 
 ```sh
 npx airbyte drivers source postgres
 npx airbyte drivers destination s3-data-lake
 ```
 
-Import classes from their connector entry points, such as `airbyte-typescript/connectors/postgres`. The [driver guide](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md#install-connector-drivers) covers the package root, the control plane and migration from the all-in-one entry point.
+Run the printed install commands in your project. Import each connector from its own entry point, such as `airbyte-typescript/connectors/postgres`. The [driver guide](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md#install-connector-drivers) covers the package root, the control plane and migration from the all-in-one entry point.
 
 ## Resume local file syncs
 
-For an append workflow, [use incremental append mode](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md#resume-local-file-syncs) and keep the state file with its input. Add new lines to the input, then rerun the sync to pick up where you left off.
+To pick up new lines as a file grows, [use incremental append mode](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md#resume-local-file-syncs) and keep the state file with its input. The sync saves checkpoints as the destination confirms delivery. The next run starts from that checkpoint.
 
 ## Capabilities
 

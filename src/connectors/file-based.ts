@@ -7,16 +7,14 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { pathToFileURL } from 'node:url';
 import { createGunzip } from 'node:zlib';
-import type { tableFromIPC, DataType as FeatherType } from 'arrow-typescript';
+import type { DataType as FeatherType, Field as FeatherField, Schema as FeatherSchema } from 'arrow-typescript';
+import { featherBatches } from './feather-reader.js';
 import jsonTokenParser from 'stream-json/web/parser.js';
 import pick from 'stream-json/web/filters/pick.js';
 import streamArray from 'stream-json/web/streamers/stream-array.js';
-import avro from 'avsc';
-import { parquetMetadataAsync, parquetReadObjects } from 'hyparquet';
 import type { AsyncBuffer } from 'hyparquet';
-import { compressors as parquetCompressors } from 'hyparquet-compressors';
 import { parseAllDocuments } from 'yaml';
-import * as yauzl from 'yauzl';
+import type * as yauzl from 'yauzl';
 import { compileFileUploaderPolicy, stageFileResponse } from './file-uploader.js';
 import { AIRBYTE_PROTOCOL_VERSION } from '../protocol/types.js';
 import { airbyteStreamState as stateForStream } from '../protocol/state.js';
@@ -42,7 +40,10 @@ import type {
   JsonValue,
 } from '../protocol/types.js';
 import { CsvRowParser } from './csv-file.js';
-import { checkedAvroChunks, compileAvroReader } from './avro-reader.js';
+
+export {
+  snapshotFileReader, type ObjectSnapshot, type SnapshotFile, type SnapshotSource, type SnapshotStorage,
+} from './snapshot-reader.js';
 
 export const FILE_CURSOR_FIELD = '_ab_source_file_last_modified';
 export const FILE_URL_FIELD = '_ab_source_file_url';
@@ -1115,6 +1116,7 @@ async function* unzipFile(
   options: FileCompressionOptions,
   signal?: AbortSignal,
 ): AsyncGenerator<Uint8Array> {
+  const yauzl = await import('yauzl').catch((error) => rethrowDriverError(error, ['yauzl']));
   const temporaryDirectory = await mkdtemp(join(tmpdir(), 'airbyte-file-'));
   const archivePath = join(temporaryDirectory, 'archive.zip');
   try {
@@ -1647,6 +1649,9 @@ class AvroFileParser implements FileBasedParser {
 
   async *parseRecords(context: FileBasedParserContext): AsyncGenerator<JsonObject> {
     this.validateOptions(readerOptions(context.streamConfig));
+    const [{ default: avro }, { checkedAvroChunks, compileAvroReader }] = await Promise.all([
+      import('avsc'), import('./avro-reader.js'),
+    ]).catch((error) => rethrowDriverError(error, ['avsc']));
     const stop = new AbortController();
     const signal = context.signal ? AbortSignal.any([context.signal, stop.signal]) : stop.signal;
     const chunks = await context.reader.openFile(context.configuration, context.file, signal);
@@ -1992,51 +1997,69 @@ class FixedWidthFileParser implements FileBasedParser {
 
 class FeatherFileParser implements FileBasedParser {
   readonly format = 'feather';
-  readonly defaultGlobs = ['**/*.feather', '**/*.FEATHER'];
+  readonly defaultGlobs = [
+    ...['feather', 'arrow', 'arrows', 'arrowstream', 'ipc']
+      .flatMap((suffix) => [`**/*.${suffix}`, `**/*.${suffix.toUpperCase()}`]),
+    '**/*.Arrow', '**/*.ArrowStream',
+  ];
 
   validateOptions(options: JsonObject): void {
     validateColumnSelection(options.columns, 'Feather reader_options.columns');
+    if (options.timestamps !== undefined && options.timestamps !== 'milliseconds' && options.timestamps !== 'iso8601') {
+      throw new ConfigurationError('Feather reader_options.timestamps must be milliseconds or iso8601');
+    }
   }
 
   async *parseRecords(context: FileBasedParserContext): AsyncGenerator<JsonObject> {
     const options = readerOptions(context.streamConfig);
     this.validateOptions(options);
-    yield* readFeatherRecords(context, options);
+    const iso = options.timestamps === 'iso8601';
+    const location = safeFileUri(context.file.uri);
+    let fields: FeatherColumn[] = [];
+    for await (const part of readFeather(context, options)) {
+      if ('fields' in part) {
+        fields = featherColumns(part, options, location);
+        continue;
+      }
+      const columns = fields.map(({ index, field }) => {
+        const data = part.getChildAt(index);
+        if (!data) throw new SyntaxError(`Feather column ${field.name} is missing in ${location}`);
+        return { field, data };
+      });
+      for (let i = 0; i < part.numRows; i++) {
+        throwIfAborted(context.signal);
+        const record: JsonObject = {};
+        for (const { field, data } of columns) {
+          defineJsonProperty(record, field.name, featherValue(data.get(i), field.type, iso));
+        }
+        yield record;
+      }
+    }
+    throwIfAborted(context.signal);
   }
 
   async inferSchema(
     context: Omit<FileBasedParserContext, 'file'> & { files: FileBasedFile[] },
   ): Promise<AirbyteJsonSchema> {
-    const maxRecords = positiveInteger(
-      context.configuration.max_records_for_schema_inference,
-      DEFAULT_SCHEMA_SAMPLE_RECORDS,
-      'max_records_for_schema_inference',
-    );
     const options = readerOptions(context.streamConfig);
     this.validateOptions(options);
-    const records: JsonObject[] = [];
-    let emptyFileFields: Array<{ name: string; type: FeatherType }> = [];
+    const columns = new Map<string, Map<string, JsonObject>>();
     for (const file of context.files) {
-      const fileContext: FileBasedParserContext = {
-        configuration: context.configuration,
-        streamConfig: context.streamConfig,
-        file,
-        reader: context.reader,
-        ...(context.signal === undefined ? {} : { signal: context.signal }),
-      };
-      const table = await readFeatherTable(fileContext);
-      const selection = featherColumnSelection(table, options, safeFileUri(file.uri));
-      if (emptyFileFields.length === 0) emptyFileFields = selection.fields;
-      for (let rowIndex = 0; rowIndex < table.numRows; rowIndex += 1) {
-        throwIfAborted(context.signal);
-        records.push(featherRecordAt(table, rowIndex, selection, safeFileUri(file.uri)));
-        if (records.length >= maxRecords) return inferRecordsSchema(records);
+      for await (const part of readFeather({ ...context, file }, options)) {
+        if (!('fields' in part)) break;
+        for (const { field } of featherColumns(part, options, safeFileUri(file.uri))) {
+          const definition = featherTypeSchema(field, options.timestamps === 'iso8601');
+          const variants = columns.get(field.name) ?? new Map<string, JsonObject>();
+          variants.set(JSON.stringify(definition), definition);
+          columns.set(field.name, variants);
+        }
+        break;
       }
     }
-    if (records.length > 0) return inferRecordsSchema(records);
     const properties: JsonObject = {};
-    for (const field of emptyFileFields) {
-      defineJsonProperty(properties, field.name, featherTypeSchema(field.type));
+    for (const [name, variants] of columns) {
+      const choices = [...variants.values()];
+      defineJsonProperty(properties, name, choices.length === 1 ? choices[0]! : { anyOf: choices });
     }
     return { type: 'object', properties, additionalProperties: false };
   }
@@ -2277,6 +2300,9 @@ async function* readParquetRecords(
 ): AsyncGenerator<JsonObject> {
   throwIfAborted(context.signal);
   if (maxRecords !== undefined && maxRecords <= 0) return;
+  const [{ parquetMetadataAsync, parquetReadObjects }, { compressors: parquetCompressors }] = await Promise.all([
+    import('hyparquet'), import('hyparquet-compressors'),
+  ]).catch((error) => rethrowDriverError(error, ['hyparquet', 'hyparquet-compressors']));
   try {
     const file = await createParquetAsyncBuffer(context);
     const metadata = await parquetMetadataAsync(file);
@@ -2372,109 +2398,111 @@ async function readFileBytes(context: FileBasedParserContext): Promise<Uint8Arra
   );
 }
 
-type FeatherTable = ReturnType<typeof tableFromIPC>;
-
-interface FeatherColumnSelection {
-  fields: Array<{ name: string; type: FeatherType }>;
-  indexes: number[];
+function readFeather(context: FileBasedParserContext, options: JsonObject) {
+  const { file, streamConfig } = context;
+  const size = fileCompression(file, compressionOptions(streamConfig)) === 'none' ? file.sizeBytes : undefined;
+  return featherBatches(context, safeFileUri(file.uri), size, options.columns as string[] | undefined);
 }
 
-async function readFeatherTable(context: FileBasedParserContext): Promise<FeatherTable> {
-  throwIfAborted(context.signal);
-  const bytes = await readFileBytes(context);
-  const { tableFromIPC } = await import('arrow-typescript').catch((error) => rethrowDriverError(error, ['arrow-typescript']));
-  throwIfAborted(context.signal);
-  try {
-    return tableFromIPC(bytes);
-  } catch (error) {
-    throwIfAborted(context.signal);
-    throw new SyntaxError(`Could not parse Feather file ${safeFileUri(context.file.uri)}`, { cause: error });
-  }
+interface FeatherColumn {
+  field: FeatherField;
+  index: number;
 }
 
-async function* readFeatherRecords(
-  context: FileBasedParserContext,
-  options: JsonObject,
-  maxRecords?: number,
-): AsyncGenerator<JsonObject> {
-  throwIfAborted(context.signal);
-  if (maxRecords !== undefined && maxRecords <= 0) return;
-  const table = await readFeatherTable(context);
-  const selection = featherColumnSelection(table, options, safeFileUri(context.file.uri));
-  const limit = maxRecords === undefined ? table.numRows : Math.min(table.numRows, maxRecords);
-  for (let rowIndex = 0; rowIndex < limit; rowIndex += 1) {
-    throwIfAborted(context.signal);
-    yield featherRecordAt(table, rowIndex, selection, safeFileUri(context.file.uri));
-  }
-}
-
-function featherColumnSelection(
-  table: FeatherTable,
-  options: JsonObject,
-  file: string,
-): FeatherColumnSelection {
-  const fields = table.schema.fields.map((field) => ({ name: field.name, type: field.type }));
-  if (fields.some((field) => field.name.trim().length === 0)
-    || new Set(fields.map((field) => field.name)).size !== fields.length) {
+function featherColumns(schema: FeatherSchema, options: JsonObject, file: string): FeatherColumn[] {
+  const fields = schema.fields.map((field, index) => ({ field, index }));
+  const byName = new Map(fields.map((entry) => [entry.field.name, entry]));
+  if (fields.some(({ field }) => !field.name.trim()) || byName.size !== fields.length) {
     throw new ConfigurationError(`Feather file ${file} must contain non-empty, unique column names`);
   }
-  const requested = options.columns === undefined
-    ? fields.map((field) => field.name)
-    : stringArray(options.columns, 'Feather reader_options.columns');
-  const indexes = requested.map((name) => {
-    const index = fields.findIndex((field) => field.name === name);
-    if (index < 0) throw new ConfigurationError(`Feather file ${file} does not contain column ${name}`);
-    return index;
+  if (options.columns === undefined) return fields;
+  return stringArray(options.columns, 'Feather reader_options.columns').map((name) => {
+    const column = byName.get(name);
+    if (!column) throw new ConfigurationError(`Feather file ${file} does not contain column ${name}`);
+    return column;
   });
-  return { fields: indexes.map((index) => fields[index]!), indexes };
 }
 
-function featherRecordAt(
-  table: FeatherTable,
-  rowIndex: number,
-  selection: FeatherColumnSelection,
-  file: string,
-): JsonObject {
-  const record: JsonObject = {};
-  for (const [selectedIndex, columnIndex] of selection.indexes.entries()) {
-    const field = selection.fields[selectedIndex]!;
-    const column = table.getChildAt(columnIndex);
-    if (!column) throw new SyntaxError(`Feather column ${field.name} is missing in ${file}`);
-    defineJsonProperty(record, field.name, featherValueToJson(featherValue(column.get(rowIndex), field.type), `${file}.${field.name}`));
-  }
-  return record;
+function featherDecimal(value: bigint, scale: number): string {
+  // Scale is a signed int32. Keep extreme scales exact without allocating a string of that length.
+  if (Math.abs(scale) > 1024) return `${value}e${-scale}`;
+  if (scale <= 0) return value === 0n ? '0' : value.toString() + '0'.repeat(-scale);
+  const digits = (value < 0n ? -value : value).toString().padStart(scale + 1, '0');
+  return (value < 0n ? '-' : '') + digits.slice(0, -scale) + '.' + digits.slice(-scale);
 }
 
-// Keep the connector's millisecond JSON convention for temporal values.
-function featherValue(value: unknown, type: FeatherType): unknown {
+function featherTimestamp(value: bigint, unit: 's' | 'ms' | 'us' | 'ns'): string {
+  const digits = { s: 0, ms: 3, us: 6, ns: 9 }[unit];
+  const ticks = 10n ** BigInt(digits);
+  // BigInt truncates toward zero. A negative fraction belongs to the previous second.
+  const fraction = (value % ticks + ticks) % ticks;
+  const time = new Date(Number((value - fraction) / ticks * 1000n)).toISOString();
+  return time.slice(0, -5) + (digits ? '.' + fraction.toString().padStart(digits, '0') : '') + 'Z';
+}
+
+// Run-end-encoded vectors return the logical child value. Arrow 0.1 only
+// exposes the older set of types, so narrow the newer encoding at runtime.
+function runValues(type: FeatherType): FeatherField | undefined {
+  if (typeof type !== 'object' || !('fields' in type)) return;
+  const kind: string = type.kind;
+  return kind === 'runEndEncoded' ? type.fields[1] : undefined;
+}
+
+function featherValue(value: unknown, type: FeatherType, iso: boolean): JsonValue {
   if (value == null) return null;
   if (type === 'date32') return Number(value) * 86_400_000;
-  if (typeof type === 'string') return value;
-  if (type.kind === 'timestamp') {
-    return Number(value) * ({ s: 1000, ms: 1, us: 0.001, ns: 0.000001 })[type.unit];
+  if (typeof type === 'object') {
+    if (type.kind === 'timestamp') {
+      if (iso) return featherTimestamp(value as bigint, type.unit);
+      return Number(value) * ({ s: 1000, ms: 1, us: 0.001, ns: 0.000001 })[type.unit];
+    }
+    if (type.kind === 'decimal') return featherDecimal(value as bigint, type.scale);
+    if (type.kind === 'struct') {
+      return Object.fromEntries(type.fields.map((f) =>
+        [f.name, featherValue((value as Record<string, unknown>)[f.name], f.type, iso)]));
+    }
+    if (type.kind === 'map' && typeof type.child.type === 'object' && type.child.type.kind === 'struct') {
+      const [key, item] = type.child.type.fields;
+      return Object.fromEntries((value as [unknown, unknown][]).map(([k, v]) =>
+        [String(featherValue(k, key!.type, iso)), featherValue(v, item!.type, iso)]));
+    }
+    if ('child' in type && Array.isArray(value)) return value.map((v) => featherValue(v, type.child.type, iso));
+    const run = runValues(type);
+    if (run) return featherValue(value, run.type, iso);
   }
-  if (type.kind === 'struct') {
-    return Object.fromEntries(type.fields.map((f) =>
-      [f.name, featherValue((value as Record<string, unknown>)[f.name], f.type)]));
-  }
-  if (type.kind === 'map' && typeof type.child.type === 'object' && type.child.type.kind === 'struct') {
-    const item = type.child.type.fields[1]!;
-    return Object.fromEntries((value as [unknown, unknown][]).map(([key, v]) => [String(key), featherValue(v, item.type)]));
-  }
-  if ('child' in type && Array.isArray(value)) return value.map((v) => featherValue(v, type.child.type));
-  return value;
+  return featherValueToJson(value, 'Arrow column');
 }
 
-function featherTypeSchema(type: FeatherType): JsonObject {
-  const name = (typeof type === 'string' ? type : type.kind).toLowerCase();
-  if (/bool/u.test(name)) return { type: ['boolean', 'null'] };
-  if (/int|uint|float|double|decimal/u.test(name)) return { type: ['number', 'null'] };
-  if (/timestamp|date|time/u.test(name)) return { type: ['string', 'null'], format: 'date-time' };
-  if (/list|large_list|fixed_size_list/u.test(name)) {
-    return { type: ['array', 'null'], items: { type: 'string' } };
+function featherTypeSchema(field: FeatherField, iso: boolean): JsonObject {
+  const { type, nullable } = field;
+  const typed = (...kinds: string[]): JsonObject => ({
+    type: nullable ? [...kinds, 'null'] : kinds.length > 1 ? kinds : kinds[0]!,
+  });
+  if (typeof type === 'string') {
+    if (type === 'null') return { type: 'null' };
+    if (type === 'bool') return typed('boolean');
+    if (type === 'int64' || type === 'uint64' || type === 'date64') return typed('integer', 'string');
+    if (type === 'date32' || /^u?int/u.test(type)) return typed('integer');
+    if (type.startsWith('float')) return { type: ['number', 'null'] };
+    return typed('string');
   }
-  if (/struct|map/u.test(name)) return { type: ['object', 'null'], additionalProperties: true };
-  return { type: ['string', 'null'] };
+  if (type.kind === 'decimal' || type.kind === 'fixedSizeBinary') return typed('string');
+  if (type.kind === 'timestamp') return iso ? { ...typed('string'), format: 'date-time' } : typed('number');
+  if (type.kind === 'time' || type.kind === 'duration') return typed('integer', 'string');
+  if (type.kind === 'struct') {
+    return { ...typed('object'), properties: Object.fromEntries(type.fields.map((f) =>
+      [f.name, featherTypeSchema(f, iso)])), additionalProperties: false };
+  }
+  if (type.kind === 'map' && typeof type.child.type === 'object' && type.child.type.kind === 'struct') {
+    return { ...typed('object'), additionalProperties: featherTypeSchema(type.child.type.fields[1]!, iso) };
+  }
+  if ('child' in type) {
+    const limits = type.kind === 'fixedSizeList' ? { minItems: type.size, maxItems: type.size } : {};
+    return { ...typed('array'), items: featherTypeSchema(type.child, iso), ...limits };
+  }
+  const run = runValues(type);
+  if (run) return featherTypeSchema({ ...run, nullable: nullable || run.nullable }, iso);
+  return {};
 }
 
 function featherValueToJson(value: unknown, location: string, depth = 0, active = new Set<object>()): JsonValue {

@@ -18,11 +18,16 @@ function fixture(makeReference, supportsFileTransfer = true) {
       const staging_file_url = await makeReference(transfer);
       yield { type: 'RECORD', record: { stream: 'files', emitted_at: 1, data: {},
         file_reference: { staging_file_url, source_file_relative_path: 'files/data.txt' } } };
+      yield { type: 'STATE', state: { type: 'STREAM', stream: {
+        stream_descriptor: { name: 'files' }, stream_state: { offset: 1 },
+      } } };
     } };
   const destination = { spec, check, async *write(_config, _catalog, messages) {
     for await (const message of messages) {
       if (message.type === 'RECORD') {
         received.push(await readFile(message.record.file_reference.staging_file_url, 'utf8'));
+      } else if (message.type === 'STATE') {
+        yield { ...message.state, destinationStats: { recordCount: received.length } };
       }
     }
   } };
@@ -38,6 +43,7 @@ test('passes staged files to the destination and removes the workspace after syn
   });
   const result = await runLocalSync(instance.options);
   assert.equal(result.recordsCommitted, 1);
+  assert.equal(result.checkpointsCommitted, 1);
   assert.deepEqual(instance.received, ['staged content']);
   await assert.rejects(stat(instance.workspace()), { code: 'ENOENT' });
 });

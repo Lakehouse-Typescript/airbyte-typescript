@@ -19,6 +19,45 @@ const ipc = { dataChannel: {
   version: '1', supportedSerialization: ['JSONL'], supportedTransport: ['STDIO', 'SOCKET'],
 } };
 
+test('socket checkpoints distinguish an omitted count from an explicit zero', async () => {
+  const stream = { name: 'items', json_schema: { type: 'object' }, supported_sync_modes: ['full_refresh'] };
+  const actor = { spec: () => spec, check: () => ({ status: 'SUCCEEDED' }), connectorIPCOptions: ipc };
+  for (const [sourceStats, destinationStats, expected] of [
+    [undefined, { recordCount: 2 }, 2],
+    [undefined, { rejectedRecordCount: 1 }, 0],
+    [{ recordCount: 2 }, undefined, 2],
+    [{ recordCount: 2 }, { recordCount: 2, rejectedRecordCount: 1 }, 1],
+    [{ recordCount: 0 }, { recordCount: 0 }, 0],
+    [{ recordCount: 0 }, { recordCount: 1 }, /destinationStats.recordCount/u],
+    [{ recordCount: 2 }, { recordCount: 1 }, /destinationStats.recordCount/u],
+    [{ recordCount: 0.5 }, undefined, /sourceStats.recordCount/u],
+    [undefined, { recordCount: 2, rejectedRecordCount: 3 }, /destinationStats.rejectedRecordCount/u],
+  ]) {
+    const source = { ...actor, discover: () => ({ streams: [stream] }),
+      async *read(_config, _catalog, _states, _signal, channel) {
+        assert.equal(channel.medium, 'SOCKET');
+        yield { type: 'STATE', state: { type: 'STREAM', stream: {
+          stream_descriptor: { name: 'items' }, stream_state: { offset: 2 },
+        }, ...(sourceStats && { sourceStats }) } };
+      } };
+    const destination = { ...actor, async *write(_config, _catalog, messages) {
+      for await (const message of messages) yield { ...message.state, ...(destinationStats && { destinationStats }) };
+    } };
+    const saved = [];
+    const sync = runLocalSync({ source, destination, sourceConfig: {}, destinationConfig: {},
+      stateStore: { load: async () => undefined, save: async (states) => saved.push(states) } });
+    if (expected instanceof RegExp) {
+      await assert.rejects(sync, expected);
+      assert.deepEqual(saved, []);
+    } else {
+      const result = await sync;
+      assert.equal(result.recordsCommitted, expected);
+      assert.equal(result.recordsRejected, destinationStats?.rejectedRecordCount ?? 0);
+      assert.equal(saved.length, 1);
+    }
+  }
+});
+
 test('partial selection reports when a shared STDIO channel is unavailable', async () => {
   const streams = ['items', 'other'].map((name) => ({
     name, json_schema: { type: 'object' }, supported_sync_modes: ['full_refresh'],

@@ -23,6 +23,8 @@ To keep the complete set of classes together, run `npx airbyte drivers all`, ins
 
 Keep one state type per checkpoint file. Each line holds an Airbyte state object or a `STATE` envelope. For `STREAM` checkpoints, the runtime resumes each stream from its latest entry. For `GLOBAL` or `LEGACY` checkpoints, it uses the latest snapshot. The runtime checks the state type before starting the sync and reports the file path and line of any message that needs correction.
 
+Destinations can report `destinationStats.recordCount` for each checkpoint. Count every record received after filtering, including any reported in `rejectedRecordCount`. For example, 10 records received and 2 rejected gives 8 committed. The runtime checks the counts before saving progress and keeps the last verified checkpoint available for retry. For socket transfers, it compares counts when both connectors report them.
+
 Local syncs reserve the state file for the duration of a run using a neighboring `.airbyte-lock.sqlite` file. A second sync using the same state file reports that it is already in use. The operating system releases the lock when the process exits, and the lock file can remain in place for future runs. Use a filesystem with SQLite locking support.
 
 If releasing a state lock needs attention after a sync, the runtime emits a warning. Review the state store before starting the next sync. The completed sync result and its checkpoints remain available.
@@ -818,7 +820,54 @@ Compressed files use the same parser as their uncompressed format. For example, 
 }
 ```
 
-Feather files use the `feather` format and support column projection with `reader_options.columns`. Fixed-width text files use the `fwf` format. Their column spans can be inferred from sample rows or set with zero-based, half-open `reader_options.colspecs`; `reader_options.widths` is a compact alternative for consecutive columns:
+### Read Arrow IPC files and streams
+
+Install `arrow-typescript` alongside `airbyte-typescript`. Use `feather` for both Arrow IPC files and stored IPC streams, including exports from Daft and ClickHouse. The default patterns include `.feather`, `.arrow`, `.arrows`, `.arrowstream`, `.ipc` and the ClickHouse download names `result.Arrow` and `result.ArrowStream`.
+
+```json
+{
+  "streams": [
+    {
+      "name": "orders",
+      "format": "feather",
+      "globs": ["incoming/*.arrows"],
+      "reader_options": {
+        "columns": ["id", "amount", "created", "embedding"],
+        "timestamps": "iso8601"
+      }
+    }
+  ]
+}
+```
+
+The reader emits the selected columns in the requested order. Decimal values use scaled text, so `12345678901234567890` at scale 4 becomes `"1234567890123456.7890"`. Integers in JavaScript's safe range stay numeric and larger magnitudes use exact decimal strings. Timestamps default to numeric Unix milliseconds. Use `"iso8601"` for UTC text at the original precision, such as `"1969-12-31T23:59:59.999999Z"`.
+
+Discovery uses the declared Arrow fields, including nested lists and structs, even when a stream is empty. With an Arrow driver that exposes `openIPCStream`, discovery stops after the schema and syncs read one batch at a time. Drivers with `openIPCFileAsync` can read selected buffers directly from range-capable storage. Earlier drivers use buffered reads. The reader completes a stored stream after verifying its end marker and reaching the end of the input. Each completed file advances the file history.
+
+### Read OpenDAL snapshots
+
+Pass a saved object receipt and an optional modification time to the file reader. Each entry identifies one path and one revision. The reader uses the revision in the file checkpoint and opens the bytes on demand. The same reader supports streaming and projected range reads.
+
+```ts
+import { FileBasedSource, snapshotFileReader } from 'airbyte-typescript/connectors/file-based';
+import { Operator } from 'opendal-typescript';
+
+const storage = new Operator('memory');
+const path = 'incoming/orders.jsonl';
+const metadata = await storage.write(path, '{"id":7}\n');
+const snapshot = storage.snapshot(path, metadata);
+const reader = snapshotFileReader(storage, [{ snapshot }]);
+const source = new FileBasedSource({ reader });
+const catalog = await source.discover({
+  streams: [{ name: 'orders', format: 'jsonl', globs: ['incoming/*.jsonl'] }],
+});
+```
+
+Store the complete entry as JSON for another worker using the same storage root. Keep the optional `modifiedAt` value consistent across retries because it participates in the file fingerprint. Airbyte reads entries by modification time and then by URI. For an ordered feed with a shared timestamp, pad numeric offsets in the object paths to a fixed width. Keep the revision available until the destination saves its checkpoint. For a versioned store, use the version returned by the write. A conditional store checks the recorded ETag when opening the object.
+
+### Read fixed-width text
+
+Fixed-width text files use the `fwf` format. Their column spans can be inferred from sample rows or set with zero-based, half-open `reader_options.colspecs`. Use `reader_options.widths` for consecutive columns.
 
 ```json
 {

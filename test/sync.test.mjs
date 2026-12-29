@@ -527,6 +527,70 @@ test('accepts destination statistics on an unchanged checkpoint', async () => {
   assert.equal(saved[0][0].destinationStats.recordCount, 1);
 });
 
+test('a short acknowledgement leaves the previous incremental checkpoint ready for replay', async () => {
+  const incremental = { ...stream, supported_sync_modes: ['incremental'], source_defined_cursor: true };
+  const actor = { ...source([]), discover: () => ({ streams: [incremental] }),
+    async *read(_config, _catalog, states) {
+      const offset = states?.[0].stream.stream_state.offset ?? 0;
+      for (let id = offset + 1; id <= 3; id++) {
+        yield record(id);
+        if (id === 1 || id === 3) yield state(id);
+      }
+    } };
+  let saved;
+  const stateStore = { load: async () => saved, save: async (states) => { saved = states; } };
+  const deliveries = [];
+  const target = destination(async function* (_config, _catalog, messages) {
+    const ids = [];
+    deliveries.push(ids);
+    let count = 0;
+    for await (const message of messages) {
+      if (message.type === 'RECORD') {
+        if (deliveries.length === 1 && message.record.data.id === 3) continue;
+        ids.push(message.record.data.id);
+        count++;
+      } else if (message.type === 'STATE') {
+        yield { ...message.state, destinationStats: { recordCount: count } };
+        count = 0;
+      }
+    }
+  });
+  const sync = { ...options(actor, target), stateStore };
+  await assert.rejects(runLocalSync(sync), (error) => error instanceof SyncAttemptError
+    && /destinationStats.recordCount.*1.*expected 2/u.test(error.message)
+    && error.progress.recordsCommitted === 1 && error.progress.recordsRejected === 0
+    && error.progress.checkpointsCommitted === 1);
+  assert.equal(saved[0].stream.stream_state.offset, 1);
+  const result = await runLocalSync({ ...sync, attemptNumber: 2 });
+  assert.deepEqual(deliveries, [[1, 2], [2, 3]]);
+  assert.equal(result.recordsCommitted, 2);
+  assert.equal(saved[0].stream.stream_state.offset, 3);
+});
+
+test('checks destination counts before saving stream, global and legacy checkpoints', async () => {
+  for (const checkpoint of [state(1).state, { type: 'GLOBAL', global: { stream_states: [] } },
+    { type: 'LEGACY', data: { offset: 1 } }]) {
+    for (const stats of [
+      { recordCount: 2 }, { recordCount: -1 }, { recordCount: 0.5 }, { recordCount: 2 ** 53 },
+      { rejectedRecordCount: -1 }, { rejectedRecordCount: 0.5 }, { rejectedRecordCount: 2 },
+      { recordCount: 1, rejectedRecordCount: 2 },
+    ]) {
+      const target = destination(async function* (_config, _catalog, messages) {
+        for await (const message of messages) {
+          if (message.type === 'STATE') yield { ...message.state, destinationStats: stats };
+        }
+      });
+      const saved = [];
+      await assert.rejects(runLocalSync({
+        ...options(source([record(1), { type: 'STATE', state: checkpoint }]), target),
+        stateStore: { load: async () => undefined, save: async (states) => saved.push(states) },
+      }), (error) => error instanceof SyncAttemptError && /destinationStats/u.test(error.message)
+        && error.progress.recordsCommitted === 0 && error.progress.recordsRejected === 0);
+      assert.deepEqual(saved, []);
+    }
+  }
+});
+
 test('subtracts rejected records from reported and inferred checkpoint counts', async () => {
   const target = destination(async function* (_config, _catalog, messages) {
     for await (const message of messages) {

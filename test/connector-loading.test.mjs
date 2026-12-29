@@ -49,10 +49,11 @@ test('loading a local connector leaves unrelated connectors unloaded', async () 
   await execFileAsync(process.execPath, ['--input-type=module', '-e', script], { cwd: process.cwd() });
 });
 
-test('connector specs do not load warehouse drivers or spreadsheet and Feather parsers', async () => {
+test('connector specs load independently of warehouse and file format drivers', async () => {
   const script = `
     import { registerHooks } from 'node:module';
-    const drivers = new Set(['snowflake-sdk', '@databricks/sql', '@google-cloud/bigquery', 'node-xlsx', 'arrow-typescript']);
+    const drivers = new Set(['snowflake-sdk', '@databricks/sql', '@google-cloud/bigquery',
+      'node-xlsx', 'arrow-typescript', 'avsc', 'yauzl', 'hyparquet', 'hyparquet-compressors']);
     registerHooks({
       resolve(specifier, context, next) {
         if (drivers.has(specifier)) throw new Error('Unexpected import: ' + specifier);
