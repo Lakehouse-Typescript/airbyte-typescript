@@ -6,7 +6,6 @@ import { pipeline } from 'node:stream/promises';
 import { createGzip, crc32 } from 'node:zlib';
 import avro from 'avsc';
 import type { ParquetSchema, ParquetWriteOptions } from 'parquet-typescript';
-import { snappyCompress } from 'hysnappy';
 import { SyncError } from '../core/errors.js';
 import { rethrowDriverError } from '../runtime/drivers.js';
 import { getJsonProperty } from '../core/json-value.js';
@@ -619,32 +618,27 @@ function avroCodecName(compression: ObjectStorageCompression): string {
   return compression === 'none' ? 'null' : compression;
 }
 
-function avroCompressionCodecs(codec: string): Record<string, AvroCodec> | undefined {
-  if (codec === 'snappy') {
-    return {
-      snappy: (input, callback) => {
-        try {
-          const compressed = Buffer.from(snappyCompress(input));
-          const checksum = Buffer.allocUnsafe(4);
-          checksum.writeUInt32BE(crc32(input) >>> 0, 0);
-          callback(null, Buffer.concat([compressed, checksum]));
-        } catch (error) {
-          callback(asError(error));
-        }
-      },
-    };
-  }
-  if (codec !== 'bzip2' && codec !== 'xz' && codec !== 'zstandard') return undefined;
+async function compressAvroBlock(codec: string, input: Buffer): Promise<Buffer> {
+  const { compress } = codec === 'snappy' ? await import('compress-utils/snappy/compress')
+    : codec === 'bzip2' ? await import('compress-utils/bz2/compress')
+      : codec === 'xz' ? await import('compress-utils/xz/compress')
+        : await import('compress-utils/zstd/compress');
+  const compressed = await compress(input);
+  if (codec !== 'snappy') return Buffer.from(compressed);
 
+  // Avro appends the uncompressed block's CRC32 to each raw Snappy payload.
+  const output = Buffer.allocUnsafe(compressed.byteLength + 4);
+  output.set(compressed);
+  output.writeUInt32BE(crc32(input) >>> 0, compressed.byteLength);
+  return output;
+}
+
+function avroCompressionCodecs(codec: string): Record<string, AvroCodec> | undefined {
+  if (!['snappy', 'bzip2', 'xz', 'zstandard'].includes(codec)) return undefined;
   return {
     [codec]: (input, callback) => {
-      const compressed = codec === 'bzip2'
-        ? import('compress-utils/bz2/compress').then((module) => module.compress(input))
-        : codec === 'xz'
-          ? import('compress-utils/xz/compress').then((module) => module.compress(input))
-          : import('compress-utils/zstd/compress').then((module) => module.compress(input));
-      void compressed.then(
-        (output) => callback(null, Buffer.from(output)),
+      void compressAvroBlock(codec, input).then(
+        (output) => callback(null, output),
         (error: unknown) => callback(asError(error)),
       );
     },

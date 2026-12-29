@@ -401,7 +401,6 @@
     "c8": "12.0.0",
     "compress-utils": "^0.12.4",
     "google-auth-library": "^11.4.0",
-    "hysnappy": "^1.1.1",
     "iceberg-typescript": ">=0.8.0",
     "jsdom": "29.1.1",
     "mongodb": "^7.10.0",
@@ -452,7 +451,6 @@
     "bson": "^7.3.4",
     "compress-utils": "^0.12.4",
     "google-auth-library": "^11.4.0",
-    "hysnappy": "^1.1.1",
     "iceberg-typescript": ">=0.8.0",
     "mongodb": "^7.10.0",
     "mssql": "^12.8.4",
@@ -542,9 +540,6 @@
       "optional": true
     },
     "google-auth-library": {
-      "optional": true
-    },
-    "hysnappy": {
       "optional": true
     },
     "iceberg-typescript": {

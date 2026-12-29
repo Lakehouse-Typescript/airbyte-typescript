@@ -5,7 +5,6 @@ import { crc32 } from 'node:zlib';
 import avro from 'avsc';
 import { readParquetLayout, writeParquet } from 'parquet-typescript';
 import { FileBasedSource } from '../dist/connectors/file-based.js';
-import { snappyUncompress } from 'hysnappy';
 import { S3Destination } from '../dist/connectors/s3-destination.js';
 
 const catalog = { streams: [{
@@ -45,26 +44,16 @@ async function collect(stream) {
 }
 
 function avroDecoder(codec) {
-  if (codec === 'snappy') return (input, callback) => {
-    try {
-      const compressed = input.subarray(0, -4);
-      let length = 0;
-      let shift = 0;
-      for (const byte of compressed) {
-        length += (byte & 0x7f) * 2 ** shift;
-        if ((byte & 0x80) === 0) break;
-        shift += 7;
-      }
-      const value = Buffer.from(snappyUncompress(compressed, length));
-      assert.equal(crc32(value) >>> 0, input.readUInt32BE(input.length - 4));
-      callback(null, value);
-    } catch (error) { callback(error); }
-  };
-  const path = codec === 'bzip2' ? 'bz2' : codec === 'zstandard' ? 'zstd' : 'xz';
+  const path = codec === 'bzip2' ? 'bz2' : codec === 'zstandard' ? 'zstd' : codec;
   return (input, callback) => {
+    const compressed = codec === 'snappy' ? input.subarray(0, -4) : input;
     void import('compress-utils/' + path + '/decompress')
-      .then(module => module.decompress(input))
-      .then(value => callback(null, Buffer.from(value)), error => callback(error));
+      .then(module => module.decompress(compressed))
+      .then(value => {
+        if (codec === 'snappy') assert.equal(crc32(value) >>> 0, input.readUInt32BE(input.length - 4));
+        return Buffer.from(value);
+      })
+      .then(value => callback(null, value), error => callback(error));
   };
 }
 
