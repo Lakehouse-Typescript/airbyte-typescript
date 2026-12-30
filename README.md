@@ -2,7 +2,7 @@
 
 Move data between files, databases and APIs with the Airbyte CLI for Node.js. You can also define an HTTP source in YAML or write your own connector in TypeScript.
 
-Node.js 22.15+ · [`airbyte-typescript` on npm](https://www.npmjs.com/package/airbyte-typescript) · [Quick start](#quick-start) · [Features](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
+Node.js 22.15+ · [`airbyte-typescript` on npm](https://www.npmjs.com/package/airbyte-typescript) · [Quick start](#quick-start) · [CLI](#command-line) · [Features](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/FEATURES.md) · [Guide](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md) · [Ecosystem](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs) · [Apache 2.0](LICENSE) · [Notice](NOTICE)
 
 ## Quick start
 
@@ -43,5 +43,11 @@ To pick up new lines as a file grows, [use incremental append mode](https://gith
 - [Sync CSV files](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md#sync-csv-files) or [capture PostgreSQL changes](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md#sync-postgresql-databases).
 - [Build an HTTP source](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md#build-an-http-source) and configure authentication and pagination.
 - [Run the control plane](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md#run-the-control-plane) to manage jobs and connections.
+
+## Command line
+
+Use `npx airbyte --help` for options and `npx airbyte --version` to check the installed version.
+
+Run `npx airbyte drivers all` to print the install command for all optional connector drivers. The [order sync](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/order-changes.md) shows how to restart a file transfer at a saved boundary.
 
 [Connector guide](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md) · [Development](https://github.com/Lakehouse-Typescript/airbyte-typescript/blob/main/GUIDE.md#development)
