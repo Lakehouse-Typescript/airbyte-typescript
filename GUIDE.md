@@ -425,6 +425,34 @@ Append complete records to the input before the next run. For repairs, follow
 [the recovery steps](#recovering-an-incremental-file-sync) to choose between
 resuming from the confirmed prefix and rebuilding into a fresh destination.
 
+## Commit a streaming pipeline at each checkpoint
+
+Use `checkpointDestination` with `runLocalSync`, `destinationConfig: {}` and append mode.
+The callback receives a single-pass stream of record payloads and the sync's cancellation signal.
+For example, a SeaTunnel pipeline can commit a SQLite transaction for each interval.
+
+```ts
+import { checkpointDestination } from 'airbyte-typescript/engine';
+import { airbyteRows, parseSchema, pipeline } from 'seatunnel-typescript';
+
+const schema = parseSchema({ fields: { id: 'bigint', amount: 'decimal(38,2)' } });
+const destination = checkpointDestination((records, signal) =>
+  pipeline(airbyteRows(records, { schema })).write(
+    { plugin_name: 'Jdbc', url: 'jdbc:sqlite:shop.db', table: 'orders', primary_keys: ['id'] },
+    { signal },
+  ),
+);
+```
+
+Drain each interval and resolve the callback after the writes commit. The destination then
+acknowledges the original state. Empty checkpoints pass through directly. A final interval
+at end of input also commits. The source controls interval size and the writer controls read speed.
+
+Use a stable upsert key for replay if a process stops between commit and state persistence.
+For mixed streams include the stream identity in the key. A stream checkpoint advances only
+its own cursor, even when the transaction contains records from several streams.
+See the [complete incremental example](https://github.com/Lakehouse-Typescript/seatunnel-typescript/blob/main/docs/airbyte.md).
+
 ## Google Pub/Sub destination
 
 Install the adapter SDK alongside Airbyte with `npm install airbyte-typescript @google-cloud/pubsub`. The connector loads the SDK when it opens a client. Local file syncs need only `airbyte-typescript`.

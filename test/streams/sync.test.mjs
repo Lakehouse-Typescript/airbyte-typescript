@@ -66,6 +66,27 @@ test('counts a record as passed when the destination fails on that record', asyn
   });
 });
 
+test('signals early termination before asking a source to close', async () => {
+  let aborted;
+  const input = source([]);
+  input.read = async function* (_config, _catalog, _state, signal) {
+    try {
+      yield record(1);
+    } finally {
+      aborted = signal.aborted;
+    }
+  };
+  const target = destination(async function* (_config, _catalog, messages) {
+    for await (const message of messages) {
+      if (message.type === 'RECORD') {
+        throw new Error('sink closed');
+      }
+    }
+  });
+  await assert.rejects(runLocalSync(options(input, target)), /sink closed/u);
+  assert.equal(aborted, true);
+});
+
 test('persists only checkpoints acknowledged by the destination', async () => {
   const saved = [];
   const target = destination(async function* (_config, _catalog, messages) {

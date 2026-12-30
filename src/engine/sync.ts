@@ -777,7 +777,18 @@ async function runLocalSyncWithLock(options: SyncOptions): Promise<SyncResult> {
       dataChannel,
       fileTransfer,
     );
-    for await (const incoming of messages) {
+    // JavaScript sources can also return a synchronous iterable.
+    const iterator = messages[Symbol.asyncIterator]?.();
+    const input = iterator === undefined ? messages : {
+      [Symbol.asyncIterator]() { return this; },
+      next: () => iterator.next(),
+      async return() {
+        // A source may wait for its signal while closing an unfinished stream.
+        syncController.abort(new SyncError('Source stream closed before completion'));
+        return iterator.return ? iterator.return() : { done: true as const, value: undefined };
+      },
+    };
+    for await (const incoming of input) {
       if (traceFailure) throw traceFailure;
       throwIfAborted(syncSignal);
       assertAirbyteMessage(incoming, 'Source');
