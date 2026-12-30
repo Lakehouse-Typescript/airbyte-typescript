@@ -240,6 +240,8 @@ CSV output uses declared column order, including fields from local schema refere
 
 Use separate local files for the source, destination, and CLI checkpoint. CSV and JSONL syncs check for matching paths, including symbolic and hard links. A waiting file operation can be cancelled while another operation holds the file.
 
+For chunked input, import `CsvRowParser` from `airbyte-typescript/connectors/csv-file`. Each call to `push(text)` returns its own batch of complete records. Keep those batches for later processing and call `finish()` once to collect the final record. The parser preserves quoted line breaks and recognizes Unicode delimiters, quotes and escapes even across chunk boundaries.
+
 ### Recovering an incremental file sync
 
 For a single stream in incremental append mode, the CSV and JSONL destinations stage each batch until the next checkpoint or successful end of input. A read error discards the staged batch. Choose the recovery path based on which part of the file changed.
@@ -3645,5 +3647,5 @@ a rewritten or truncated file.
 
 ```sh
 npm run build
-node --test test/file-checkpoint.test.mjs
+node --test test/files/file-checkpoint.test.mjs
 ```

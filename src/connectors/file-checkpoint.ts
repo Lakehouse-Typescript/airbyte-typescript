@@ -184,14 +184,16 @@ export async function* readFileSnapshot(
   handle: FileHandle,
   size: number,
   stamp: FileStamp,
-  prefix: FileCheckpointPrefix,
+  prefix: FileCheckpointPrefix | undefined,
   signal?: AbortSignal,
 ): AsyncGenerator<Buffer> {
   for (let position = 0; position < size; position += snapshotBlockBytes) {
     const block = await readVerifiedFileBlock(handle, position, Math.min(snapshotBlockBytes, size - position), stamp, signal);
     for (let offset = 0; offset < block.length; offset += readerChunkBytes) {
       signal?.throwIfAborted();
-      yield* prefix.segments(block.subarray(offset, offset + readerChunkBytes));
+      const chunk = block.subarray(offset, offset + readerChunkBytes);
+      if (prefix) yield* prefix.segments(chunk);
+      else yield chunk;
     }
   }
 }

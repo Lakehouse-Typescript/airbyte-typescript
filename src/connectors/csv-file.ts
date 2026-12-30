@@ -445,17 +445,21 @@ async function* readCsvRows(
   const parser = new CsvRowParser(path, delimiter);
   const input = snapshot === undefined
     ? createReadStream(path, signal === undefined ? {} : { signal })
-    : readFileSnapshot(snapshot.handle, snapshot.size, snapshot.stamp, snapshot.prefix, signal);
+    : readFileSnapshot(snapshot.handle, snapshot.size, snapshot.stamp, undefined, signal);
   try {
-    for await (const chunk of input) {
-      throwIfAborted(signal);
-      let text: string;
-      try {
-        text = decoder.decode(chunk, { stream: true });
-      } catch (error) {
-        throw new SyntaxError(`CSV file ${path} could not be decoded as ${encoding}`, { cause: error });
+    // Advance the fingerprint synchronously as each physical line reaches the
+    // parser. A checkpoint can fall between two records in the same read buffer.
+    for await (const buffer of input) {
+      for (const chunk of snapshot ? snapshot.prefix.segments(buffer) : [buffer]) {
+        throwIfAborted(signal);
+        let text: string;
+        try {
+          text = decoder.decode(chunk, { stream: true });
+        } catch (error) {
+          throw new SyntaxError(`CSV file ${path} could not be decoded as ${encoding}`, { cause: error });
+        }
+        for (const row of parser.push(text)) yield row;
       }
-      for (const row of parser.push(text)) yield row;
     }
     let remainder: string;
     try {
@@ -472,13 +476,15 @@ async function* readCsvRows(
 }
 
 export class CsvRowParser {
-  private readonly rows: string[][] = [];
+  private rows: string[][] = [];
   private row: string[] = [];
   private field = '';
   private state: 'start' | 'unquoted' | 'quoted' | 'after_quote' = 'start';
   private skipLineFeed = false;
   private escaped = false;
   private escapedCarriageReturn = false;
+  private pendingLead = '';
+  private readonly controls: RegExp;
 
   constructor(
     private readonly path: string,
@@ -497,16 +503,49 @@ export class CsvRowParser {
       && ([...escapeChar].length !== 1 || escapeChar === '\r' || escapeChar === '\n')) {
       throw new ConfigurationError('CSV escape character must be one non-newline character');
     }
+    // Escape every control as a code point so user-supplied delimiters are literal.
+    const controls = [delimiter, quoteChar, escapeChar ?? '', '\r', '\n']
+      .filter(Boolean).map((char) => '\\u{' + char.codePointAt(0)!.toString(16) + '}');
+    this.controls = new RegExp('[' + controls.join('') + ']', 'gu');
   }
 
   push(text: string): string[][] {
-    this.rows.length = 0;
-    for (const character of text) this.consume(character);
+    this.rows = [];
+    if (this.pendingLead) {
+      text = this.pendingLead + text;
+      this.pendingLead = '';
+    }
+    const last = text.charCodeAt(text.length - 1);
+    if (last >= 0xd800 && last <= 0xdbff) {
+      this.pendingLead = text.slice(-1);
+      text = text.slice(0, -1);
+    }
+    let start = 0;
+    this.controls.lastIndex = 0;
+    for (let match; (match = this.controls.exec(text));) {
+      if (start < match.index) this.plain(text.slice(start, match.index));
+      this.consume(match[0]);
+      start = this.controls.lastIndex;
+    }
+    if (start < text.length) this.plain(text.slice(start));
     return this.rows;
   }
 
+  private plain(text: string): void {
+    this.skipLineFeed = this.escaped = this.escapedCarriageReturn = false;
+    if (this.state === 'after_quote') {
+      throw new SyntaxError(`CSV file ${this.path} contains text after a closing quote`);
+    }
+    if (this.state === 'start') this.state = 'unquoted';
+    this.field += text;
+  }
+
   finish(): string[][] {
-    this.rows.length = 0;
+    this.rows = [];
+    if (this.pendingLead) {
+      this.consume(this.pendingLead);
+      this.pendingLead = '';
+    }
     if (this.escaped) {
       throw new SyntaxError(`CSV file ${this.path} ends with an incomplete escape`);
     }
@@ -677,6 +716,10 @@ function isBlankRow(row: string[]): boolean {
 }
 
 function defineJsonProperty(target: JsonObject, key: string, value: JsonValue): void {
+  if (key !== '__proto__') {
+    target[key] = value;
+    return;
+  }
   Object.defineProperty(target, key, {
     value,
     enumerable: true,

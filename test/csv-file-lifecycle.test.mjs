@@ -91,3 +91,45 @@ test('CSV writes projected values and keeps the previous file when an overwrite 
   await assert.rejects(collect(destination.write({ path, delimiter: ';' }, append, successful())), /header does not match/u);
   assert.equal(await readFile(path, 'utf8'), 'note;id;details\n');
 });
+
+test('CSV handles a split Unicode delimiter, quote and escape at every UTF-16 boundary', () => {
+  const text = 'city🛞station\r\n東京🛞🧭A🚲🧭B🛞C\r\nD🧭\r\nBerlin🛞E🚲🛞F\n';
+  const expected = [['city', 'station'], ['東京', 'A🧭B🛞C\r\nD'], ['Berlin', 'E🛞F']];
+  function parse(chunks) {
+    const parser = new CsvRowParser('trips.csv', '🛞', '🧭', '🚲');
+    const rows = [];
+    for (const chunk of chunks) rows.push(...parser.push(chunk));
+    return [...rows, ...parser.finish()];
+  }
+  for (let i = 0; i <= text.length; i++) {
+    assert.deepEqual(parse([text.slice(0, i), '', text.slice(i)]), expected);
+  }
+  assert.deepEqual(parse(text.split('')), expected);
+  assert.deepEqual(parse(['💧🛞💦\ud83d']), [['💧', '💦\ud83d']]);
+});
+
+test('CSV treats pattern punctuation as literal controls and keeps own properties', async (t) => {
+  for (const delimiter of ['^', ']', '[', '-', '\\', '.', '\0']) {
+    const parser = new CsvRowParser('input.csv', delimiter);
+    assert.deepEqual(parser.push('1' + delimiter + '"two' + delimiter + 'three"\r\n'), [['1', 'two' + delimiter + 'three']]);
+  }
+  const root = await mkdtemp(join(tmpdir(), 'airbyte-csv-keys-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const path = join(root, 'input.csv');
+  await writeFile(path, '__proto__,constructor,toString\nred,blue,green\n');
+  const source = new CsvFileSource();
+  const stream = (await source.discover({ path })).streams[0];
+  assert.deepEqual(Object.keys(stream.json_schema.properties), ['__proto__', 'constructor', 'toString']);
+  const catalog = { streams: [{ stream, sync_mode: 'incremental', destination_sync_mode: 'append' }] };
+  const messages = await Array.fromAsync(source.read({ path }, catalog));
+  assert.deepEqual(messages[0].record.data, { ['__proto__']: 'red', constructor: 'blue', toString: 'green' });
+});
+
+test('CSV publishes independent batches for consumers that retain each chunk', () => {
+  const parser = new CsvRowParser('data.csv', ',');
+  const chunks = ['0,red\n1,', 'blue\n2', ',green'];
+  const batches = chunks.map((text) => parser.push(text));
+  const last = parser.finish();
+  assert.deepEqual(batches, [[['0', 'red']], [['1', 'blue']], []]);
+  assert.deepEqual(last, [['2', 'green']]);
+});
