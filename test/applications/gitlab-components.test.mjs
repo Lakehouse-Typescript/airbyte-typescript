@@ -68,3 +68,13 @@ test('GitLab resolves configured projects and falls back to explicit project dis
     parentStreamConfigs, readParentStreamRecords })), [{ partition: { project: 4 } }]);
   await assert.rejects(collect(router.streamSlices({ configuration: {} })), /require/u);
 });
+
+test('partial GitLab group matches also resolve configured projects without duplicates', async () => {
+  const group = { id: 1, path_with_namespace: 'group/a' };
+  const slices = new ProjectStreamsPartitionRouter().streamSlices({
+    configuration: { projects_list: ['Group/A', 'user/b'] },
+    parentStreamConfigs: [{ partitionField: 'id' }, { partitionField: 'id' }],
+    readParentStreamRecords: parents([[group], [group, { id: 2, path_with_namespace: 'user/b' }]]),
+  });
+  assert.deepEqual(await collect(slices), [{ partition: { id: 1 } }, { partition: { id: 2 } }]);
+});

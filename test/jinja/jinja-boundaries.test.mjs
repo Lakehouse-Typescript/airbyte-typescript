@@ -36,3 +36,14 @@ test('reports invalid operations with configuration errors', () => {
     ["format_datetime('13 PM', '%H', '%I %p')", /Invalid datetime fields/u],
   ]) assert.throws(() => evaluate(expression, {}), expected, expression);
 });
+
+test('string methods preserve the unsplit remainder and strip sets of characters', () => {
+  for (const [expression, expected] of [
+    ["'key:a:b'.split(':', 1)", ['key', 'a:b']], ["'a:b:'.split(sep=':', maxsplit=1)", ['a', 'b:']],
+    ["'  a  b c '.split()", ['a', 'b', 'c']], ["'  a  b c '.split(maxsplit=1)", ['a', 'b c ']],
+    ["'  a  '.split(None, 0)", ['a  ']], ["'   '.split()", []], ["'a::b'.split(':')", ['a', '', 'b']],
+    ["'https://x.test///'.rstrip('/')", 'https://x.test'], ["'abbaaXYZab'.lstrip('ab')", 'XYZab'],
+    ["'🦊xy🦊'.strip('🦊')", 'xy'], ["' x '.strip('')", ' x '],
+  ]) assert.deepEqual(evaluate(expression, {}), expected, expression);
+  assert.throws(() => evaluate("'abc'.split('')", {}), /separator/u);
+});

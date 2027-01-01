@@ -98,3 +98,24 @@ test('Amazon Ads follows offset pages and rejects repeated attribution cursors',
   assert.deepEqual(offsets, [0, 100]);
   await assert.rejects(read(source, 'attribution_report_products', settings), /repeated pagination cursor/u);
 });
+
+test('Amazon Ads without a start date resumes each profile from its checkpoint with lookback', async () => {
+  const { source, calls } = fixture(url => {
+    if (url.pathname === '/reporting/reports') return Response.json({ reportId: 'r' });
+    if (url.pathname === '/reporting/reports/r') return Response.json({ status: 'SUCCEEDED', downloadUrl: 'https://download.test/r' });
+    return Response.json([]);
+  });
+  const settings = { ...config, end_date: '2025-01-15', look_back_window: 3, report_window_days: 30 };
+  delete settings.start_date;
+  const name = 'sponsored_products_campaigns_report_stream_daily';
+  const stream = (await source.discover(settings)).streams.find(entry => entry.name === name);
+  const catalog = { streams: [{ stream, sync_mode: 'incremental', destination_sync_mode: 'append' }] };
+  const checkpoint = { type: 'STREAM', stream: { stream_descriptor: { name }, stream_state: {
+    states: [{ partition: { profileId: '123' }, cursor: { date: '2025-01-10' } }],
+  } } };
+  for (const state of [[], [checkpoint]]) {
+    for await (const _ of source.read(settings, catalog, state)) {}
+  }
+  assert.deepEqual(calls.filter(call => call.url.pathname === '/reporting/reports').map(call => call.body.startDate),
+    ['2025-01-15', '2025-01-07']);
+});

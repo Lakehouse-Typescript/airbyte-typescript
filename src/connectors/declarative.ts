@@ -6206,22 +6206,21 @@ function buildClampedDatetimeWindows(
     && addIsoDuration(firstBoundary, granularity, 1) > addIsoDuration(firstBoundary, step, 1)) {
     throw new ConfigurationError(`${streamName} cursor_granularity must not exceed step`);
   }
+  const finalUpper = hasGranularity ? latestCompleteBoundary : clampDatetimeBoundary(latestCompleteBoundary, clamping, true);
   const windows: DatetimeWindow[] = [];
   let currentLowerBoundary = firstBoundary;
   while (currentLowerBoundary <= latestCompleteBoundary) {
     const steppedUpper = step === undefined
       ? latestCompleteBoundary
-      : Math.min(addIsoDuration(currentLowerBoundary, step, 1), latestCompleteBoundary);
+      : addIsoDuration(currentLowerBoundary, step, 1);
     if (step !== undefined && steppedUpper <= currentLowerBoundary) {
       throw new ConfigurationError(`${streamName} step must advance time`);
     }
-    const isAtEnd = steppedUpper >= latestCompleteBoundary;
-    const clampedUpper = isAtEnd
-      ? hasGranularity
-        ? latestCompleteBoundary
-        : clampDatetimeBoundary(latestCompleteBoundary, clamping, true)
-      : clampDatetimeBoundary(steppedUpper, clamping, true);
-    const hasReachedEnd = isAtEnd || clampedUpper === latestCompleteBoundary;
+    // An inclusive final boundary may need its own window.
+    const nextBoundary = clampDatetimeBoundary(steppedUpper, clamping, true);
+    const hasReachedEnd = step === undefined || nextBoundary > latestCompleteBoundary
+      || (!hasGranularity && nextBoundary === latestCompleteBoundary);
+    const clampedUpper = hasReachedEnd ? finalUpper : nextBoundary;
     const clampedLower = clampDatetimeBoundary(currentLowerBoundary, clamping, true);
     if (clampedLower > clampedUpper
       || clampedLower === clampedUpper && (cursor.isCompareStrictly === true || !hasGranularity)) {

@@ -117,3 +117,15 @@ test('retries transient responses and reports malformed API payloads', async () 
     { headers: { link: `<${url}>; rel="next"; results="true"` } }) });
   await assert.rejects(read(repeating, ['events']), /repeated pagination/u);
 });
+
+test('out-of-order results use the saved cursor for filtering and the maximum for checkpoints', async () => {
+  const source = new SentrySource({ fetcher: async () => Response.json([4, 1, 3].map(day => ({
+    id: String(day), dateCreated: time(day),
+  }))) });
+  const result = await read(source, ['events', 'projects'], [
+    state('events', { alpha: time(2), beta: time(2) }), state('projects', { __organization__: time(2) }),
+  ], 'incremental');
+  assert.deepEqual(records(result).map(row => row.data.id), ['4', '3', '4', '3', '4', '3']);
+  assert.deepEqual(checkpoints(result).at(-2)._ab_sentry_cursors, { alpha: time(4), beta: time(4) });
+  assert.equal(checkpoints(result).at(-1)._ab_sentry_cursors.__organization__, time(4));
+});

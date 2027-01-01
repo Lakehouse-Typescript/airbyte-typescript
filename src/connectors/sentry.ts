@@ -167,11 +167,8 @@ export class SentrySource implements AirbyteSource {
       if (definition.cursorByProject) {
         for (const project of settings.projects) {
           throwIfAborted(signal);
-          const priorCursor = cursorState.get(project);
-          let latestCursor = priorCursor;
-          if (definition.name === 'events' && latestCursor === undefined) {
-            latestCursor = settings.startDate;
-          }
+          const lowerBound = cursorState.get(project) ?? (definition.name === 'events' ? settings.startDate : undefined);
+          let latestCursor = lowerBound;
           const path = definition.name === 'events'
             ? projectEventsPath(settings.organization, project)
             : projectIssuesPath(settings.organization, project);
@@ -188,7 +185,7 @@ export class SentrySource implements AirbyteSource {
 
           for await (const record of this.listRecords(configuration, sentryUrl(settings.baseUrl, path, parameters), settings.baseUrl, signal)) {
             const recordCursor = cursorValue(record, definition.cursorField!);
-            if (incremental && latestCursor !== undefined && isBefore(recordCursor, latestCursor)) continue;
+            if (incremental && lowerBound !== undefined && isBefore(recordCursor, lowerBound)) continue;
             yield recordMessage(definition.name, record, namespace);
             latestCursor = laterCursor(latestCursor, recordCursor);
           }
@@ -231,13 +228,14 @@ export class SentrySource implements AirbyteSource {
       }
 
       const key = ORGANIZATION_CURSOR;
-      let latestCursor = incremental ? cursorState.get(key) : undefined;
+      const lowerBound = incremental ? cursorState.get(key) : undefined;
+      let latestCursor = lowerBound;
       const path = definition.name === 'projects'
         ? `organizations/${encodeURIComponent(settings.organization)}/projects/`
         : `organizations/${encodeURIComponent(settings.organization)}/releases/`;
       for await (const record of this.listRecords(configuration, sentryUrl(settings.baseUrl, path), settings.baseUrl, signal)) {
         const recordCursor = cursorValue(record, definition.cursorField!);
-        if (incremental && latestCursor !== undefined && isBefore(recordCursor, latestCursor)) continue;
+        if (incremental && lowerBound !== undefined && isBefore(recordCursor, lowerBound)) continue;
         yield recordMessage(definition.name, record, namespace);
         latestCursor = laterCursor(latestCursor, recordCursor);
       }

@@ -935,12 +935,21 @@ function callMethod(value: unknown, name: string, args: EvaluatedArguments): unk
     if (name === 'format') return formatPythonString(text, args);
     if (name === 'lower') return text.toLowerCase();
     if (name === 'upper') return text.toUpperCase();
-    if (name === 'strip' || name === 'trim') return text.trim();
-    if (name === 'lstrip') return text.replace(/^\s+/u, '');
-    if (name === 'rstrip') return text.replace(/\s+$/u, '');
+    if (name === 'trim') return text.trim();
+    if (name === 'strip' || name === 'lstrip' || name === 'rstrip') {
+      const chars = positional[0];
+      if (chars == null) return name === 'lstrip' ? text.trimStart() : name === 'rstrip' ? text.trimEnd() : text.trim();
+      const allowed = new Set(requiredString(chars, name));
+      const points = Array.from(text);
+      let start = 0;
+      let end = points.length;
+      if (name !== 'rstrip') while (start < end && allowed.has(points[start]!)) start++;
+      if (name !== 'lstrip') while (end > start && allowed.has(points[end - 1]!)) end--;
+      return points.slice(start, end).join('');
+    }
     if (name === 'startswith') return text.startsWith(requiredString(positional[0], name));
     if (name === 'endswith') return text.endsWith(requiredString(positional[0], name));
-    if (name === 'split') return text.split(positional[0] === undefined ? /\s+/u : requiredString(positional[0], name));
+    if (name === 'split') return splitString(text, args);
     if (name === 'replace') return replaceString(text, requiredString(positional[0], name), requiredString(positional[1], name), positional[2]);
     if (name === 'find') return text.indexOf(requiredString(positional[0], name));
     if (name === 'count') return countSubstring(text, requiredString(positional[0], name));
@@ -948,6 +957,35 @@ function callMethod(value: unknown, name: string, args: EvaluatedArguments): unk
     if (name === 'capitalize') return capitalizeString(text);
   }
   throw new ConfigurationError('Unsupported manifest method ' + name);
+}
+
+function splitString(text: string, args: EvaluatedArguments): string[] {
+  const { positional, keywords } = args;
+  const separator = positional.length ? positional[0] : keywords.sep;
+  const limit = positional.length > 1 ? positional[1] : keywords.maxsplit ?? -1;
+  if (typeof limit !== 'number' || !Number.isSafeInteger(limit)) throw new ConfigurationError('split requires an integer maxsplit');
+  const parts: string[] = [];
+  if (separator == null) {
+    for (const match of text.matchAll(/\S+/gu)) {
+      if (parts.length === limit) {
+        parts.push(text.slice(match.index));
+        break;
+      }
+      parts.push(match[0]);
+    }
+    return parts;
+  }
+  const sep = requiredString(separator, 'split');
+  if (!sep) throw new ConfigurationError('split requires a nonempty separator');
+  let start = 0;
+  while (parts.length !== limit) {
+    const index = text.indexOf(sep, start);
+    if (index < 0) break;
+    parts.push(text.slice(start, index));
+    start = index + sep.length;
+  }
+  parts.push(text.slice(start));
+  return parts;
 }
 
 function formatPythonString(template: string, args: EvaluatedArguments): string {

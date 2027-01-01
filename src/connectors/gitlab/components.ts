@@ -76,6 +76,7 @@ export class ProjectStreamsPartitionRouter implements DeclarativeCustomPartition
 
     const requestedPaths = configuredProjectPaths(context.configuration);
     const requested = new Set(requestedPaths.map(normalizeProjectPath));
+    const missing = new Set(requested);
     const projectIds = new Map<string, { field: string; value: JsonValue }>();
     for await (const parentRecord of readParent(0)) {
       const project = parentRecord.record;
@@ -84,9 +85,10 @@ export class ProjectStreamsPartitionRouter implements DeclarativeCustomPartition
         : undefined;
       if (requested.size > 0 && (path === undefined || !requested.has(path))) continue;
       addProjectId(projectIds, project, parents[0]!.partitionField);
+      if (path !== undefined && isPartitionValue(project.id)) missing.delete(path);
     }
 
-    if (projectIds.size === 0 && requestedPaths.length > 0) {
+    if (missing.size > 0) {
       for await (const parentRecord of readParent(1)) {
         addProjectId(projectIds, parentRecord.record, parents[1]!.partitionField);
       }

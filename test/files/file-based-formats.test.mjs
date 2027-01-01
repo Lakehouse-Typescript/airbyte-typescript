@@ -307,3 +307,23 @@ test('file transfer checks close the input after inspecting the first chunk', as
   assert.deepEqual(await source.check(config), { status: 'SUCCEEDED' });
   assert.deepEqual([opened, closed], [1, 1]);
 });
+
+test('CSV discovery unions headers up to the sample limit and reads an unterminated final header', async () => {
+  const contents = ['id\n1\n', 'id,email\n2,mail\n', 'id,phone'];
+  const source = new FileBasedSource({ reader: {
+    async *listFiles() {
+      for (const [i, text] of contents.entries()) {
+        const name = i + '.csv';
+        yield { name, uri: 'memory://' + name, relativePath: name, sizeBytes: text.length,
+          modifiedAt: '2025-01-01T00:00:00.000Z', version: '1' };
+      }
+    },
+    async *openFile(_, file) { yield Buffer.from(contents[parseInt(file.name, 10)]); },
+  } });
+  for (const limit of [1, 2, 3]) {
+    const catalog = await source.discover({ streams: [{ name: 'items', format: 'csv', globs: ['*'] }],
+      max_files_for_schema_discovery: limit });
+    const fields = Object.keys(catalog.streams[0].json_schema.properties).filter(key => !key.startsWith('_ab_'));
+    assert.deepEqual(fields, ['id', 'email', 'phone'].slice(0, limit));
+  }
+});

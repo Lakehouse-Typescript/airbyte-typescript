@@ -1,6 +1,8 @@
 # Airbyte connector and sync guide
 
-[Quick start](README.md) · [File syncs](#sync-csv-files) · [Databases](#sync-postgresql-databases) · [Control plane](#run-the-control-plane) · [Connector development](#create-a-connector) · [Declarative sources](#run-a-declarative-http-source) · [Development](#development)
+[Project overview](README.md) · [Quick start](README.md#quick-start) · [CLI](README.md#command-line) · [Features](FEATURES.md)
+
+[File syncs](#sync-csv-files) · [Databases](#sync-postgresql-databases) · [Control plane](#run-the-control-plane) · [Connector development](#create-a-connector) · [Declarative sources](#run-a-declarative-http-source) · [Development](#development)
 
 The CLI installs as `airbyte`, `airbyte-ts` and `airbyte-typescript`. Syncs accept Airbyte Protocol versions from `0.0.0` through `0.19.0`, with `0.2.0` as the default.
 
@@ -1603,7 +1605,7 @@ airbyte sync --source postgres --source-config postgres-source.json \
 
 ## Sync MySQL databases
 
-For MySQL `append_dedup`, declare `_ab_cdc_deleted_at` in the stream schema to enable CDC deletes and truncates. Declare just `_ab_cdc_truncate` to enable truncation alone. Open streams store other fields as ordinary data, including marker names outside the enabled set.
+For MySQL `append_dedup`, declare `_ab_cdc_deleted_at` in the stream schema to enable CDC deletes and truncates. Declare `_ab_cdc_truncate` by itself to enable truncation alone. Open streams store other fields as ordinary data, including marker names outside the enabled set.
 
 Partial updates preserve omitted values. After a delete, a new row with the same key starts fresh. A truncate clears earlier rows and keeps records that follow it. Staged refreshes publish these changes together with the refreshed rows. Grant the destination `CREATE TEMPORARY TABLES` on the destination database for staged CDC deletes.
 
@@ -2485,7 +2487,7 @@ Deselected streams retain their individual checkpoints. A shared global cursor i
 
 Refresh jobs re-read selected incremental streams and preserve the other streams’ checkpoints and generations. `remove_records` advances the minimum generation for append-dedup streams. `retain_records` preserves the existing minimum for append and append-dedup streams. Refresh jobs use the same persisted catalog, state checkpoints, retry policy, attempt history, cancellation, and recovery behavior as sync jobs. The refresh state reset is applied once per job, and retries or recovery continue from the latest acknowledged checkpoint.
 
-When a minimum generation is applied, rows with a missing generation ID are treated as older rows. Records written during the refresh receive the active generation ID.
+When you set a minimum generation, the reader treats rows that omit the generation ID as older rows. Records written during the refresh receive the active generation ID.
 
 Source and destination configurations support partial `PATCH` updates, including nested fields, and full `PUT` replacement. Fields marked `airbyte_secret` in the connector specification are masked as `**********` in API responses; sending that value in a `PATCH` or `PUT` preserves the saved secret. Sources can move to another workspace before connections are attached.
 
@@ -3584,8 +3586,7 @@ jobs before the database closes.
 
 Import `isControlPlaneError` from `airbyte-typescript` or
 `airbyte-typescript/errors`. `isControlPlaneError(error, 404)` narrows
-`error.statusCode` to `404`. Pass several values to match any of them, or just
-`error` to match the class.
+`error.statusCode` to `404`. Pass `error` alone to match the class. Pass several values to match any one of them.
 
 ## Development
 

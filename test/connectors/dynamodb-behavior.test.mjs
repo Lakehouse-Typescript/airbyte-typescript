@@ -206,3 +206,28 @@ test('assumes and caches role credentials', async (t) => {
   assert.equal((await new DynamoDBSource().check(settings)).status, 'SUCCEEDED');
   assert.equal(calls, 1);
 });
+
+test('DynamoDB keeps both key columns and values that were null during sampling', async (t) => {
+  let sampled = false;
+  t.mock.method(DynamoDBClient.prototype, 'send', async command => {
+    if (commandName(command) === 'ListTablesCommand') return { TableNames: ['items'] };
+    if (commandName(command) === 'DescribeTableCommand') return { Table: { KeySchema: [
+      { AttributeName: 'sort', KeyType: 'RANGE' }, { AttributeName: 'id', KeyType: 'HASH' },
+    ] } };
+    const value = sampled ? { S: 'later' } : { NULL: true };
+    sampled = true;
+    return { Items: [{ id: { S: 'a' }, sort: { S: 'b' }, value, nested: { M: { value } } }] };
+  });
+  const source = new DynamoDBSource();
+  const [discovered] = (await source.discover(config)).streams;
+  assert.deepEqual(discovered.source_defined_primary_key, [['id'], ['sort']]);
+  assert.deepEqual(discovered.json_schema.properties.value, {});
+  for (const schema of [{}, { type: 'null' }]) {
+    discovered.json_schema.properties.value = schema;
+    const [message] = await collect(source, { streams: [
+      { stream: discovered, sync_mode: 'full_refresh', destination_sync_mode: 'append' },
+    ] });
+    assert.equal(message.record.data.value, 'later');
+    assert.equal(message.record.data.nested.value, 'later');
+  }
+});

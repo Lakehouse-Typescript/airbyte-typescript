@@ -6,7 +6,7 @@ Node.js 22.15+ · [`airbyte-typescript` on npm](https://www.npmjs.com/package/ai
 
 ## Quick start
 
-In a fresh directory, create a JSON Lines file with two records and sync it to `output.jsonl`.
+Copy two JSON Lines records into `output.jsonl`, then repeat the sync to check how a full refresh handles existing rows. Start in a fresh directory.
 
 ```sh
 npm install airbyte-typescript
@@ -46,7 +46,7 @@ To pick up new lines as a file grows, [use incremental append mode](https://gith
 
 ## Command line
 
-Use `npx airbyte --help` for options and `npx airbyte --version` to check the installed version.
+Run `npx airbyte --help` to see available options. Run `npx airbyte --version` to check the installed version.
 
 Run `npx airbyte drivers all` to print the install command for all optional connector drivers. The [order sync](https://github.com/Lakehouse-Typescript/lakehouse-ecosystem-docs/blob/main/docs/guides/order-changes.md) shows how to restart a file transfer at a saved boundary.
 
@@ -54,7 +54,18 @@ Run `npx airbyte drivers all` to print the install command for all optional conn
 
 ## Install from source
 
-From the repository root, install this checkout in a temporary project. The last command prints the version of the installed `airbyte` CLI.
+### Run the local CLI
+
+After `npm install` and `npm run build` in the repository root, use these commands to see the options and version for `airbyte`.
+
+```sh
+npm run --silent cli -- --help
+npm run --silent cli -- --version
+```
+
+### Test the npm archive
+
+Pack the checkout and install the archive in a temporary project. The final command prints the version of `airbyte` from that project.
 
 ```sh
 npm install

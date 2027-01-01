@@ -217,6 +217,7 @@ const toastRegion = requiredElement<HTMLElement>('#toast-region');
 let accessToken: string | undefined;
 let accessTokenExpiresAt = 0;
 let applicationSession = 0;
+let workspaceRequest = 0;
 let applicationCredentials: { clientId: string; clientSecret: string } | undefined;
 let applicationTokenRefresh: Promise<void> | undefined;
 let jobRefreshTimer: number | undefined;
@@ -329,10 +330,10 @@ async function loadApplication(): Promise<void> {
   }
   renderWorkspaceSelect();
   if (state.workspaceId) {
-    if (!await loadWorkspaceData()) return;
-  } else {
-    state.loading = false;
+    await loadWorkspaceData();
+    return;
   }
+  state.loading = false;
   if (session !== applicationSession) return;
   setApiStatus('Connected', 'connected');
   logoutButton.classList.toggle('hidden', accessToken === undefined);
@@ -354,8 +355,11 @@ async function connectApplication(): Promise<void> {
 }
 
 async function loadWorkspaceData(): Promise<boolean> {
+  const request = ++workspaceRequest;
   if (!state.workspaceId) return true;
   const session = applicationSession;
+  const workspaceId = state.workspaceId;
+  const stale = () => request !== workspaceRequest || session !== applicationSession || workspaceId !== state.workspaceId;
   state.loading = true;
   renderWorkspaceSelect();
   renderPage();
@@ -368,7 +372,7 @@ async function loadWorkspaceData(): Promise<boolean> {
       allPages<Job>(`${apiBase}/jobs?limit=100`),
       api<{ data: WorkspaceTag[] }>(`${apiBase}/tags?workspaceIds=${encodeURIComponent(state.workspaceId)}`),
     ]);
-    if (session !== applicationSession) return false;
+    if (stale()) return false;
     state.sources = sources;
     state.destinations = destinations;
     state.connections = connections;
@@ -377,11 +381,13 @@ async function loadWorkspaceData(): Promise<boolean> {
     const connectionIds = new Set(connections.map((connection) => connection.connectionId));
     state.jobs = allJobs.filter((job) => connectionIds.has(job.connectionId));
     state.loading = false;
+    setApiStatus('Connected', 'connected');
+    logoutButton.classList.toggle('hidden', accessToken === undefined);
     renderWorkspaceSelect();
     renderPage();
     updateJobRefreshTimer();
   } catch (error) {
-    if (session !== applicationSession) return false;
+    if (stale()) return false;
     state.loading = false;
     renderWorkspaceSelect();
     if (isUnauthorized(error)) {
@@ -2214,7 +2220,8 @@ function updateConnectionSubmitState(): void {
     '[data-form="create-connection"] [type="submit"], [data-form="edit-connection"] [type="submit"]',
   );
   const selectedStreams = modal.querySelectorAll<HTMLInputElement>('[data-stream-selection]:checked');
-  if (button) button.disabled = discovery === undefined || selectedStreams.length === 0;
+  if (button) button.disabled = discovery === undefined || selectedStreams.length === 0
+    || [...selectedStreams].some((selection) => !selection.closest('.stream-option')?.querySelector<HTMLSelectElement>('[data-stream-mode]')?.value);
 }
 
 const basicScheduleOptions = [
@@ -2440,9 +2447,13 @@ function renderDiscoveredStreams(): void {
       ? connectionStreamIsSelected(editingConnection, stream, discovery ?? [], settings ?? {})
       : true;
     const selectedMode = settings ? configuredConnectionMode(settings, stream.syncModes) : undefined;
-    const defaultMode = selectedMode ?? defaultConnectionMode(stream.syncModes);
+    const savedMode = settings?.syncMode ?? settings?.sync_mode;
+    const unavailable = typeof savedMode === 'string' && savedMode !== '' && selectedMode === undefined;
+    const placeholder = unavailable
+      ? '<option value="" selected disabled>Choose a replacement for ' + escapeHtml(savedMode) + '</option>' : '';
+    const defaultMode = unavailable ? '' : selectedMode ?? defaultConnectionMode(stream.syncModes);
     const modes = stream.syncModes.map((mode) => `<option value="${escapeHtml(mode)}"${mode === defaultMode ? ' selected' : ''}>${escapeHtml(mode.replaceAll('_', ' '))}</option>`).join('');
-    return `<label class="stream-option"><input type="checkbox" data-stream-selection data-stream-index="${index}"${selected ? ' checked' : ''}><span><strong>${escapeHtml(stream.streamName)}</strong><small>${escapeHtml(stream.streamNamespace ?? 'Default namespace')}</small></span><select data-stream-mode aria-label="Sync mode for ${escapeHtml(stream.streamName)}">${modes}</select></label>`;
+    return `<label class="stream-option"><input type="checkbox" data-stream-selection data-stream-index="${index}"${selected ? ' checked' : ''}><span><strong>${escapeHtml(stream.streamName)}</strong><small>${escapeHtml(stream.streamNamespace ?? 'Default namespace')}</small></span><select data-stream-mode aria-label="Sync mode for ${escapeHtml(stream.streamName)}">${placeholder}${modes}</select></label>`;
   }).join('');
   updateConnectionSubmitState();
 }

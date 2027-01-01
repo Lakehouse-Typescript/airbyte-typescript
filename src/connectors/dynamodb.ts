@@ -580,9 +580,9 @@ function dynamoStream(
   const tableKeyAttributes = (description.KeySchema ?? [])
     .filter((entry) => entry.AttributeName !== undefined)
     .map((entry) => entry.AttributeName as string);
-  const primaryKey = (description.KeySchema ?? [])
-    .filter((entry) => entry.KeyType === 'HASH' && entry.AttributeName !== undefined)
-    .map((entry) => entry.AttributeName as string);
+  const primaryKey = ['HASH', 'RANGE'].flatMap((type) =>
+    (description.KeySchema ?? []).filter((entry) => entry.KeyType === type && entry.AttributeName !== undefined)
+      .map((entry) => entry.AttributeName as string));
   for (const key of tableKeyAttributes) {
     if (!Object.hasOwn(properties, key)) {
       setJsonProperty(properties, key, schemaForAttributeType(attributeTypes.get(key) ?? 'S'));
@@ -607,7 +607,7 @@ function schemaForAttribute(attribute: AttributeValue): JsonObject {
   if (typeof value.N === 'string') return schemaForNumber(value.N);
   if (value.B instanceof Uint8Array) return { type: 'string', contentEncoding: 'base64' };
   if (typeof value.BOOL === 'boolean') return { type: 'boolean' };
-  if (Object.hasOwn(value, 'NULL')) return { type: 'null' };
+  if (Object.hasOwn(value, 'NULL')) return {};
   if (Array.isArray(value.SS)) return { type: 'array', items: { type: 'string' } };
   if (Array.isArray(value.NS)) {
     const schemas = value.NS.map((entry) => schemaForNumber(String(entry)));
@@ -743,8 +743,6 @@ function itemToJson(item: Record<string, AttributeValue>, schema: JsonObject): J
 }
 
 function attributeToJson(attribute: AttributeValue, schema?: JsonObject): JsonValue {
-  const declaredTypes = schema === undefined ? [] : schemaTypes(schema);
-  if (declaredTypes.length > 0 && declaredTypes.every((type) => type === 'null')) return null;
   const value = attribute as unknown as Record<string, unknown>;
   if (typeof value.S === 'string') return value.S;
   if (typeof value.N === 'string') return value.N;

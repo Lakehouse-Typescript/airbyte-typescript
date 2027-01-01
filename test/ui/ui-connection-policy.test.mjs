@@ -55,12 +55,19 @@ test('editing a connection applies schema policies to newly discovered streams',
     { streamName: 'items', streamNamespace: 'archive', syncModes: ['full_refresh_append'] },
     { streamName: 'new', syncModes: ['full_refresh_append'] },
   ];
+  let releaseSlow;
   let discoveryCalls = 0;
   let failUpdate = true;
   const patches = [];
   install('fetch', async (input, init) => {
     const path = new URL(String(input), 'https://workbench.example').pathname.slice('/api/public/v1'.length);
-    if (path === '/workspaces') return Response.json({ data: [{ workspaceId: 'workspace', name: 'Workspace' }] });
+    if (path === '/workspaces') return Response.json({ data: [
+      { workspaceId: 'workspace', name: 'Workspace' }, { workspaceId: 'slow', name: 'Slow' },
+    ] });
+    if (path === '/connections' && String(input).includes('workspaceIds=slow')) {
+      await new Promise(resolve => { releaseSlow = resolve; });
+      return Response.json({ data: [{ ...connection, name: 'Stale pipeline' }] });
+    }
     if (path === '/connections') return Response.json({ data: [connection, {
       ...connection, connectionId: 'other', name: 'Other pipeline', schemaChangeSummary: undefined,
     }] });
@@ -87,6 +94,19 @@ test('editing a connection applies schema policies to newly discovered streams',
   await import('../../dist/ui/app.js');
   await waitFor(() => find('#api-indicator').textContent.includes('Connected'), 'connection');
   find('[data-page="connections"]').click();
+  const workspace = find('#workspace-select');
+  const selectWorkspace = id => {
+    workspace.value = id;
+    workspace.dispatchEvent(new window.Event('change', { bubbles: true }));
+  };
+  selectWorkspace('slow');
+  await waitFor(() => releaseSlow, 'delayed workspace request');
+  selectWorkspace('workspace');
+  await waitFor(() => find('#main-content').textContent.includes('Other pipeline'), 'new workspace data');
+  releaseSlow();
+  await delay(0);
+  assert.equal(workspace.value, 'workspace');
+  assert.doesNotMatch(find('#main-content').textContent, /Stale pipeline/u);
   assert.match(find('#main-content').textContent, /Schema changes ready to review/u);
   find('[data-action="connection-menu"]').click();
   find('[data-action="edit-connection"]').click();
@@ -140,8 +160,17 @@ test('editing a connection applies schema policies to newly discovered streams',
   assert.deepEqual(patches[0].configurations.streams.map(({ name, namespace, selected }) => [name, namespace, selected]),
     [['items', 'sales', true], ['items', 'archive', false], ['new', undefined, true]]);
   assert.deepEqual(patches[0].configurations.streams[0].cursorField, ['updated']);
+  streams[0].syncModes = ['full_refresh_overwrite', 'full_refresh_append'];
   find('[data-action="connection-menu"][data-id="other"]').click();
   find('[data-action="edit-connection"]').click();
+  await waitFor(() => window.document.querySelector('[data-stream-mode]'), 'replacement mode');
+  const replacement = find('[data-stream-mode]');
+  assert.equal(replacement.value, '');
+  assert.match(replacement.selectedOptions[0].textContent, /incremental_append/u);
+  assert.equal(find('[data-form="edit-connection"] [type="submit"]').disabled, true);
+  replacement.value = 'full_refresh_append';
+  replacement.dispatchEvent(new window.Event('change', { bubbles: true }));
+  assert.equal(find('[data-form="edit-connection"] [type="submit"]').disabled, false);
   const fallback = find('[data-form="edit-connection"] .discovery-hint');
   assert.match(fallback.textContent, /Discover streams and save the connection/u);
 });

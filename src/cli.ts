@@ -383,7 +383,7 @@ function printHelp(command?: string): void {
   process.stdout.write(`Public OSS connectors resolve from the Airbyte registry by name.\n`);
   process.stdout.write(`Connector modules export a source/destination object, class, or createSource/createDestination factory.\n`);
   process.stdout.write(`Process connectors accept JSON argument arrays; Docker images mount protocol files at /airbyte.\n`);
-  console.log('\nOptions:\n  -h, --help  Show this help\n  --version   Print the version');
+  console.log('\nOptions:\n  -h, --help  Show this help\n  --version   Print the installed version');
   if (!command) console.log(`\nExample:\n  ${cliName} drivers all`);
 }
 

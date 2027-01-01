@@ -1379,14 +1379,15 @@ class CsvFileParser implements FileBasedParser {
       0,
       'CSV reader_options.skip_rows_after_header',
     );
-    let columns: string[] | undefined = options.column_names === undefined
+    const configured = options.column_names === undefined
       ? undefined
       : stringArray(options.column_names, 'CSV reader_options.column_names');
-    let skippedRowsBeforeHeader = 0;
-    let skippedRowsAfterHeader = hasHeader ? 0 : skipRowsAfterHeader;
-    if (hasHeader || columns === undefined) {
-      const file = context.files[0];
-      if (file !== undefined) {
+    const names = new Set(hasHeader ? [] : configured);
+    if (hasHeader || configured === undefined) {
+      for (const file of context.files) {
+        let skippedRowsBeforeHeader = 0;
+        let skippedRowsAfterHeader = hasHeader ? 0 : skipRowsAfterHeader;
+        let columns: string[] | undefined;
         const parser = new CsvRowParser(
           safeFileUri(file.uri),
           stringOption(options.delimiter, ',', 'CSV delimiter'),
@@ -1404,7 +1405,6 @@ class CsvFileParser implements FileBasedParser {
             if (hasHeader) {
               if (isBlankRow(row)) continue;
               columns = validateColumns(row, safeFileUri(file.uri));
-              skippedRowsAfterHeader = skipRowsAfterHeader;
               return true;
             }
             if (skippedRowsAfterHeader > 0) {
@@ -1416,17 +1416,18 @@ class CsvFileParser implements FileBasedParser {
           }
           return false;
         };
-        outer: for await (const chunk of await context.reader.openFile(context.configuration, file, context.signal)) {
-          if (resolveColumns(parser.push(decodeText(decoder, chunk, safeFileUri(file.uri))))) break outer;
+        for await (const chunk of await context.reader.openFile(context.configuration, file, context.signal)) {
+          if (resolveColumns(parser.push(decodeText(decoder, chunk, safeFileUri(file.uri))))) break;
         }
         if (columns === undefined) {
           const rows = parser.push(decodeText(decoder, new Uint8Array(), safeFileUri(file.uri), true));
-          resolveColumns(rows);
+          if (!resolveColumns(rows)) resolveColumns(parser.finish());
         }
+        for (const column of columns ?? []) names.add(column);
       }
     }
     const properties: JsonObject = {};
-    for (const column of columns ?? []) defineJsonProperty(properties, column, { type: ['string', 'null'] });
+    for (const column of names) defineJsonProperty(properties, column, { type: ['string', 'null'] });
     return { type: 'object', properties, additionalProperties: false };
   }
 }

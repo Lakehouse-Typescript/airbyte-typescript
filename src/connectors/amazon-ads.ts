@@ -790,10 +790,9 @@ function amazonReportWindows(
     amazonYesterday(),
   );
   const oldestDate = shiftDate(endDate, -(AMAZON_REPORT_RETENTION_DAYS - 1));
-  let startDate = stringValue(config.start_date) ?? endDate;
-  if (startDate < oldestDate) startDate = oldestDate;
-  const cursor = stringValue(state[definition.cursorField]);
-  if (syncMode === 'incremental' && cursor !== undefined) {
+  const cursor = syncMode === 'incremental' ? stringValue(state[definition.cursorField]) : undefined;
+  let startDate = maxDate(oldestDate, stringValue(config.start_date) ?? (cursor === undefined ? endDate : oldestDate));
+  if (cursor !== undefined) {
     const lookback = nonNegativeInteger(config.look_back_window, 3);
     startDate = maxDate(startDate, shiftDate(normalizeAmazonDate(cursor), -lookback));
   }

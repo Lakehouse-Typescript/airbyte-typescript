@@ -78,3 +78,14 @@ test('Datetime cursor clamping handles empty periods, saved cursors and invalid 
   await assert.rejects(windows({ ...base, step: 'P0D' }), /step/u);
   await assert.rejects(windows({ ...base, cursor_granularity: 'P2D' }), /granularity/u);
 });
+
+test('one-day granularity includes each complete day exactly once', async () => {
+  const base = { clamping: { target: 'DAY' }, cursor_granularity: 'P1D', step: 'P1D' };
+  for (const days of [1, 2, 3]) {
+    assert.deepEqual(await windows({ ...base, end_datetime: '2024-01-0' + (days + 1) + 'T12:00:00Z' }),
+      Array.from({ length: days }, (_, index) => {
+        const date = '2024-01-0' + (index + 1) + 'T00:00:00Z';
+        return { start: date, end: date };
+      }));
+  }
+});
