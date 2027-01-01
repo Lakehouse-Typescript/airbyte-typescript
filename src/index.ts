@@ -7,4 +7,4 @@ export * from './connectors/jsonl-file.js';
 export * from './connectors/csv-file.js';
 export * from './connectors/sqlite.js';
 export * from './connectors/registry.js';
-export { isControlPlaneError } from './error-definitions.js';
+export { ControlPlaneError, isControlPlaneError } from './error-definitions.js';

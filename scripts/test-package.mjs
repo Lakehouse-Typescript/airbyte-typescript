@@ -38,7 +38,12 @@ try {
   const dev = JSON.parse(readFileSync('package.json', 'utf8')).devDependencies;
   install('@types/node@' + dev['@types/node']);
   const source = `
-    import { connectorDrivers, loadConnector } from 'airbyte-typescript';
+    import { AirbyteConnectorRegistry, connectorDrivers, loadConnector } from 'airbyte-typescript';
+    const registry = new AirbyteConnectorRegistry();
+    const sources: 'source'[] = (await registry.list('source')).map(entry => entry.role);
+    const role: 'destination' | undefined = (await registry.getByName('jsonl-file', 'destination'))?.role;
+    // @ts-expect-error An unfiltered registry can also include destinations.
+    const allSources: 'source'[] = (await registry.list()).map(entry => entry.role);
     const drivers: string[] = connectorDrivers('postgres', 'source');
     const source = await loadConnector('jsonl-file', 'source');
     console.log(drivers, await source.spec());

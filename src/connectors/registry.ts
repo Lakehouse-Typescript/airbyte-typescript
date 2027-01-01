@@ -21,9 +21,9 @@ export interface ConnectorIPCOptions {
   [key: string]: unknown;
 }
 
-export interface AirbyteConnectorCatalogEntry {
+export interface AirbyteConnectorCatalogEntry<Role extends AirbyteCatalogRole = AirbyteCatalogRole> {
   definitionId: string;
-  role: AirbyteCatalogRole;
+  role: Role;
   connectorName: string;
   connectorType: string;
   sourceType?: string;
@@ -40,7 +40,8 @@ export interface AirbyteConnectorCatalogEntry {
   specification: ConnectorSpecification;
 }
 
-export type AirbyteConnectorCatalogSummary = Omit<AirbyteConnectorCatalogEntry, 'specification'>;
+export type AirbyteConnectorCatalogSummary<Role extends AirbyteCatalogRole = AirbyteCatalogRole> =
+  Omit<AirbyteConnectorCatalogEntry<Role>, 'specification'>;
 
 export interface AirbyteConnectorRegistryOptions {
   url?: string;
@@ -83,6 +84,8 @@ export class AirbyteConnectorRegistry {
     }
   }
 
+  list<Role extends AirbyteCatalogRole>(role: Role, search?: string): Promise<AirbyteConnectorCatalogSummary<Role>[]>;
+  list(role?: AirbyteCatalogRole, search?: string): Promise<AirbyteConnectorCatalogSummary[]>;
   async list(
     role?: AirbyteCatalogRole,
     search?: string,
@@ -95,6 +98,12 @@ export class AirbyteConnectorRegistry {
       .map(({ specification: _specification, ...summary }) => summary);
   }
 
+  getByDefinitionId<Role extends AirbyteCatalogRole>(
+    definitionId: string, role: Role,
+  ): Promise<AirbyteConnectorCatalogEntry<Role> | undefined>;
+  getByDefinitionId(
+    definitionId: string, role?: AirbyteCatalogRole,
+  ): Promise<AirbyteConnectorCatalogEntry | undefined>;
   async getByDefinitionId(
     definitionId: string,
     role?: AirbyteCatalogRole,
@@ -104,6 +113,9 @@ export class AirbyteConnectorRegistry {
       && (role === undefined || entry.role === role));
   }
 
+  getByName<Role extends AirbyteCatalogRole>(
+    name: string, role: Role,
+  ): Promise<AirbyteConnectorCatalogEntry<Role> | undefined>;
   async getByName(
     name: string,
     role: AirbyteCatalogRole,
@@ -117,6 +129,9 @@ export class AirbyteConnectorRegistry {
     ].includes(normalized));
   }
 
+  getByDockerRepository<Role extends AirbyteCatalogRole>(
+    dockerRepository: string, role: Role,
+  ): Promise<AirbyteConnectorCatalogEntry<Role> | undefined>;
   async getByDockerRepository(
     dockerRepository: string,
     role: AirbyteCatalogRole,
