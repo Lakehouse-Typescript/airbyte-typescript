@@ -191,13 +191,13 @@ export class ObjectStorageStreamWriter {
       return;
     }
 
-    const [{ writeParquetStream, ParquetError }, { variantEncode }] = await Promise.all([
-      import('parquet-typescript'), import('parquet-typescript/internal'),
+    const [{ writeParquetStream, ParquetError }, { encodeVariant }] = await Promise.all([
+      import('parquet-typescript'), import('parquet-typescript/variant'),
     ]).catch((error) => rethrowDriverError(error, ['parquet-typescript']));
     const queue = new AsyncBoundedQueue<AirbyteEnvelope>(2048);
     this.parquetQueue = queue;
     const compression = this.settings.compression.toLowerCase() as NonNullable<ParquetWriteOptions['compression']>;
-    const chunks = writeParquetStream(parquetColumns, parquetRecords(queue, variantEncode.encodeVariant), {
+    const chunks = writeParquetStream(parquetColumns, parquetRecords(queue, encodeVariant), {
       compression,
       batchRows: this.settings.parquetRowGroupSize,
       pageSizeBytes: 1024 * 1024,

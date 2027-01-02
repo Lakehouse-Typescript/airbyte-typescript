@@ -1,4 +1,4 @@
-# Airbyte TypeScript
+# Airbyte TypeScript - Build connectors and run incremental data syncs
 
 Move data between files, databases and APIs with the Airbyte CLI for Node.js. You can also define an HTTP source in YAML or write your own connector in TypeScript.
 

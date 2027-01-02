@@ -7,7 +7,8 @@ import {
 } from 'arrow-typescript';
 import avro from 'avsc';
 import { writeParquet, writeParquetStream } from 'parquet-typescript';
-import { parquetWrite, variantEncode } from 'parquet-typescript/internal';
+import { encodeVariant } from 'parquet-typescript/variant';
+import { encodeParquetColumns } from 'parquet-typescript/write';
 import xlsx from 'node-xlsx';
 import { FileBasedSource } from '../../dist/connectors/file-based.js';
 
@@ -127,7 +128,7 @@ test('preserves nested Feather values and large integers, and types empty files'
 });
 
 test('reads nested Parquet values and Excel headers with selected columns', async () => {
-  const { bytes } = parquetWrite.encodeParquetColumns({
+  const { bytes } = encodeParquetColumns({
     schema: [
       { name: 'table', num_children: 3 },
       { name: 'id', type: 'INT64', repetition_type: 'REQUIRED' },
@@ -231,7 +232,7 @@ test('projects Parquet row groups and preserves nested dates, binary, decimals a
   const records = [
     { unused: 'ignore', detail: { days: [-1, null], instants: new Map([['before', -1n]]),
       bytes: Buffer.from([0, 255]), price: '90071992547409.91' },
-      data: variantEncode.encodeVariant({ id: 9007199254740993n, tags: ['a', null] }) },
+      data: encodeVariant({ id: 9007199254740993n, tags: ['a', null] }) },
     { unused: 'ignore', detail: null, data: null },
   ];
   const bytes = Buffer.concat(await Array.fromAsync(writeParquetStream(schema, records, { batchRows: 1 })));

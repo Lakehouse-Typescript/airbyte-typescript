@@ -1,6 +1,7 @@
 import { readParquetLayout, streamParquet } from 'parquet-typescript';
 import type { ParquetFileLayout, ParquetReadOptions, RangeFile } from 'parquet-typescript';
-import { parquetSchema, variantDecode, variantScalar, variantValue } from 'parquet-typescript/internal';
+import { parquetListElement } from 'parquet-typescript/format';
+import { decodeVariant, isVariantScalar, variantBytes, type VariantScalar } from 'parquet-typescript/variant';
 import { ConfigurationError } from '../core/errors.js';
 import { parseJsonWithNumberFidelity } from '../core/json.js';
 import { setJsonProperty } from '../core/json-value.js';
@@ -30,9 +31,9 @@ function plan(node: Node): Plan {
     return { decode: (value) => timestamp(value as bigint, divisor) };
   }
   if (annotation === 'JSON') return { decode: (value) => parseJsonWithNumberFidelity(String(value)) };
-  if (annotation === 'VARIANT') return { decode: (value) => variantDecode.decodeVariant(variantValue.variantBytes(value)) };
+  if (annotation === 'VARIANT') return { decode: (value) => decodeVariant(variantBytes(value)) };
   if (annotation === 'LIST') {
-    const item = parquetSchema.parquetListElement(node);
+    const item = parquetListElement(node);
     return item ? { item: plan(item) } : {};
   }
   if (annotation === 'MAP') {
@@ -43,7 +44,7 @@ function plan(node: Node): Plan {
   return { fields: new Map(node.children.map((child) => [child.element.name, plan(child)])) };
 }
 
-function variantPrimitive(value: variantScalar.VariantScalar): unknown {
+function variantPrimitive(value: VariantScalar): unknown {
   switch (value.type) {
     case 'date': return new Date(value.value * 86_400_000);
     case 'timestamp': case 'timestamptz': return timestamp(value.value, 1000n);
@@ -69,7 +70,7 @@ function valueToJson(raw: unknown, location: string, schema: Plan | undefined, d
   if (depth > 64) throw new SyntaxError(`Parquet value at ${location} is nested too deeply`);
   if (raw === null || raw === undefined) return null;
   let value = schema?.decode ? schema.decode(raw) : raw;
-  if (variantScalar.isVariantScalar(value)) value = variantPrimitive(value);
+  if (isVariantScalar(value)) value = variantPrimitive(value);
   if (value === null) return null;
   if (typeof value === 'string' || typeof value === 'boolean') return value;
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
